@@ -2,6 +2,7 @@ package remeta
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -154,8 +155,8 @@ type WriteResult struct {
 	Modified bool
 }
 
-// Write writes the package to w.
-func (p *Package) Write(w io.Writer, opts WriteOptions) (*WriteResult, error) {
+// Write writes the package to w. ctx is passed to opts.Signer.
+func (p *Package) Write(ctx context.Context, w io.Writer, opts WriteOptions) (*WriteResult, error) {
 	res := &WriteResult{Modified: p.Modified()}
 
 	hdrBytes := p.origHeaderRaw
@@ -165,7 +166,7 @@ func (p *Package) Write(w io.Writer, opts WriteOptions) (*WriteResult, error) {
 
 	sigBytes, sigPad := p.origSigRaw, p.origSigPad
 	if res.Modified || opts.Signer != nil {
-		if err := p.rebuildSignature(hdrBytes, opts.Signer); err != nil {
+		if err := p.rebuildSignature(ctx, hdrBytes, opts.Signer); err != nil {
 			return nil, err
 		}
 		res.Signed = opts.Signer != nil
@@ -207,7 +208,7 @@ func (p *Package) Write(w io.Writer, opts WriteOptions) (*WriteResult, error) {
 
 // rebuildSignature refreshes digests and sizes in the signature header for
 // the new main header and either re-signs or drops OpenPGP signatures.
-func (p *Package) rebuildSignature(hdr []byte, signer Signer) error {
+func (p *Package) rebuildSignature(ctx context.Context, hdr []byte, signer Signer) error {
 	sig := p.Signature
 	hadV6 := sig.Has(SigTagOpenPGP)
 	for _, t := range signatureTags {
@@ -261,7 +262,7 @@ func (p *Package) rebuildSignature(hdr []byte, signer Signer) error {
 	if signer == nil {
 		return nil
 	}
-	sigPkt, err := signer.Sign(hdr)
+	sigPkt, err := signer.Sign(ctx, hdr)
 	if err != nil {
 		return fmt.Errorf("signing header: %w", err)
 	}

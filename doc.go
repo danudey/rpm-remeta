@@ -21,6 +21,6 @@
 //	pkg.AddDependency(remeta.Requires, dep)
 //
 //	out, _ := os.Create(pkg.Filename())
-//	res, err := pkg.Write(out, remeta.WriteOptions{Signer: signer /* or nil */})
+//	res, err := pkg.Write(ctx, out, remeta.WriteOptions{Signer: signer /* or nil */})
 //	if res.SignatureRemoved { log.Print("signature removed") }
 package remeta

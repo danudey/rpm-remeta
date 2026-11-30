@@ -95,7 +95,7 @@ func rewrite(t *testing.T, in []byte, edit func(*Package), opts WriteOptions) ([
 		edit(p)
 	}
 	var out bytes.Buffer
-	res, err := p.Write(&out, opts)
+	res, err := p.Write(t.Context(), &out, opts)
 	must(t, err)
 	return out.Bytes(), res
 }
@@ -186,7 +186,7 @@ func TestSignatureRemovedWhenModified(t *testing.T) {
 	ent := testEntity(t, packet.PubKeyAlgoEdDSA)
 	signer := &OpenPGPSigner{Entity: ent}
 	in := buildRPM(t, false, func(hdr []byte) map[Tag][]byte {
-		s, err := signer.Sign(hdr)
+		s, err := signer.Sign(t.Context(), hdr)
 		must(t, err)
 		return map[Tag][]byte{SigTagDSA: s}
 	})

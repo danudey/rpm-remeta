@@ -49,7 +49,7 @@ func TestLoadOpenPGPSigner(t *testing.T) {
 			armored := readKeyFile(t, tc.key)
 			s, err := LoadOpenPGPSigner(bytes.NewReader(armored), nil)
 			must(t, err)
-			sig, err := s.Sign(data)
+			sig, err := s.Sign(t.Context(), data)
 			must(t, err)
 			checkSig(t, publicKeys(t), data, sig)
 			if rsa, err := isRSASignature(sig); err != nil || rsa != tc.rsa {
@@ -87,7 +87,7 @@ func TestLoadOpenPGPSignerEncrypted(t *testing.T) {
 	}
 	s, err := LoadOpenPGPSigner(bytes.NewReader(key), []byte("s3cret"))
 	must(t, err)
-	sig, err := s.Sign([]byte("x"))
+	sig, err := s.Sign(t.Context(), []byte("x"))
 	must(t, err)
 	checkSig(t, openpgp.EntityList{e}, []byte("x"), sig)
 }
@@ -139,16 +139,16 @@ func TestGPGSigner(t *testing.T) {
 	data := []byte("header bytes")
 	for _, id := range []string{"rsa@example.invalid", "ed25519@example.invalid"} {
 		s := &GPGSigner{KeyID: id, Homedir: home, ExtraArgs: []string{"--batch"}}
-		sig, err := s.Sign(data)
+		sig, err := s.Sign(t.Context(), data)
 		must(t, err)
 		checkSig(t, publicKeys(t), data, sig)
 	}
 
-	_, err := (&GPGSigner{KeyID: "nobody@example.invalid", Homedir: home, ExtraArgs: []string{"--batch"}}).Sign(data)
+	_, err := (&GPGSigner{KeyID: "nobody@example.invalid", Homedir: home, ExtraArgs: []string{"--batch"}}).Sign(t.Context(), data)
 	if err == nil || !strings.Contains(err.Error(), "gpg") {
 		t.Errorf("unknown key: %v", err)
 	}
-	_, err = (&GPGSigner{Path: "/nonexistent/gpg"}).Sign(data)
+	_, err = (&GPGSigner{Path: "/nonexistent/gpg"}).Sign(t.Context(), data)
 	if err == nil {
 		t.Error("missing gpg binary: no error")
 	}

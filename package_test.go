@@ -2,6 +2,7 @@ package remeta
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -17,7 +18,7 @@ import (
 func writePkg(t *testing.T, p *Package, opts WriteOptions) ([]byte, *WriteResult) {
 	t.Helper()
 	var buf bytes.Buffer
-	res, err := p.Write(&buf, opts)
+	res, err := p.Write(t.Context(), &buf, opts)
 	must(t, err)
 	return buf.Bytes(), res
 }
@@ -294,25 +295,25 @@ func TestWriteErrors(t *testing.T) {
 	p, in := openFixture(t, fx)
 	must(t, p.Set(FieldRelease, "2"))
 	for _, n := range []int{0, leadSize, leadSize + 10, len(in) - 10} {
-		if _, err := p.Write(&errWriter{n: n}, WriteOptions{}); err == nil {
+		if _, err := p.Write(t.Context(), &errWriter{n: n}, WriteOptions{}); err == nil {
 			t.Errorf("write failing after %d bytes: no error", n)
 		}
 	}
-	if _, err := p.Write(io.Discard, WriteOptions{Signer: badSigner{}}); err == nil || !strings.Contains(err.Error(), "signing") {
+	if _, err := p.Write(t.Context(), io.Discard, WriteOptions{Signer: badSigner{}}); err == nil || !strings.Contains(err.Error(), "signing") {
 		t.Errorf("failing signer: %v", err)
 	}
-	if _, err := p.Write(io.Discard, WriteOptions{Signer: junkSigner{}}); err == nil || !strings.Contains(err.Error(), "invalid OpenPGP signature") {
+	if _, err := p.Write(t.Context(), io.Discard, WriteOptions{Signer: junkSigner{}}); err == nil || !strings.Contains(err.Error(), "invalid OpenPGP signature") {
 		t.Errorf("junk signer: %v", err)
 	}
 }
 
 type badSigner struct{}
 
-func (badSigner) Sign([]byte) ([]byte, error) { return nil, errors.New("hsm offline") }
+func (badSigner) Sign(context.Context, []byte) ([]byte, error) { return nil, errors.New("hsm offline") }
 
 type junkSigner struct{}
 
-func (junkSigner) Sign([]byte) ([]byte, error) { return []byte("junk"), nil }
+func (junkSigner) Sign(context.Context, []byte) ([]byte, error) { return []byte("junk"), nil }
 
 // zeroPayload is a ReadSeeker over a fixture's leading bytes followed by a
 // large run of zeros, to exercise >4 GiB size handling without disk use.
@@ -362,7 +363,7 @@ func TestLargePackageSize(t *testing.T) {
 	p.Signature.Delete(SigTagMD5) // would hash 4 GiB
 	// Re-serialize so the source carries the MD5-less signature.
 	var src bytes.Buffer
-	_, err = p.Write(&src, WriteOptions{Signer: nil})
+	_, err = p.Write(t.Context(), &src, WriteOptions{Signer: nil})
 	must(t, err)
 
 	big := &zeroPayload{head: src.Bytes(), size: int64(src.Len()) + 1<<32}
@@ -373,7 +374,7 @@ func TestLargePackageSize(t *testing.T) {
 	}
 	must(t, q.Set(FieldRelease, "2"))
 	var cw countWriter
-	_, err = q.Write(&cw, WriteOptions{})
+	_, err = q.Write(t.Context(), &cw, WriteOptions{})
 	must(t, err)
 	if q.Signature.Has(SigTagSize) || !q.Signature.Has(SigTagLongSize) {
 		t.Fatalf("SIZE not converted to LONGSIZE: %v", q.Signature.Tags())
@@ -402,7 +403,7 @@ func FuzzRead(f *testing.F) {
 			return
 		}
 		var out bytes.Buffer
-		if _, err := p.Write(&out, WriteOptions{}); err != nil {
+		if _, err := p.Write(t.Context(), &out, WriteOptions{}); err != nil {
 			t.Fatalf("unmodified write: %v", err)
 		}
 		if !bytes.Equal(out.Bytes(), b) {
@@ -413,7 +414,7 @@ func FuzzRead(f *testing.F) {
 		}
 		p.Set(FieldSummary, "fuzzed")
 		out.Reset()
-		if _, err := p.Write(&out, WriteOptions{}); err != nil {
+		if _, err := p.Write(t.Context(), &out, WriteOptions{}); err != nil {
 			t.Fatalf("modified write: %v", err)
 		}
 		if _, err := Read(bytes.NewReader(out.Bytes())); err != nil {

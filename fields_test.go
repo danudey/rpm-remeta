@@ -97,7 +97,7 @@ func TestSetEveryField(t *testing.T) {
 			}
 			// Survives a write/read cycle.
 			var buf bytes.Buffer
-			_, err := p.Write(&buf, WriteOptions{})
+			_, err := p.Write(t.Context(), &buf, WriteOptions{})
 			must(t, err)
 			p2, err := Read(bytes.NewReader(buf.Bytes()))
 			must(t, err)

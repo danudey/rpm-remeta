@@ -120,7 +120,7 @@ Shell completion (completes current values and dependencies from INPUT):
 	}
 }
 
-func action(_ context.Context, cmd *cli.Command) error {
+func action(ctx context.Context, cmd *cli.Command) error {
 	if cmd.NArg() != 1 {
 		return errors.New("exactly one input RPM is required (run with -h for usage)")
 	}
@@ -159,7 +159,7 @@ func action(_ context.Context, cmd *cli.Command) error {
 		fmt.Fprintln(os.Stderr, "rpm-remeta: warning: no changes requested; output is identical to input")
 	}
 
-	res, err := writeAtomic(out, pkg, remeta.WriteOptions{Signer: signer})
+	res, err := writeAtomic(ctx, out, pkg, remeta.WriteOptions{Signer: signer})
 	if err != nil {
 		return err
 	}

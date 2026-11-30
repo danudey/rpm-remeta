@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -106,12 +107,12 @@ func linkIntoPlace(link func(string) error, dst string) error {
 
 // writeAtomic writes pkg to path such that path either keeps its old
 // contents or holds the complete new package, never a partial one.
-func writeAtomic(path string, pkg *remeta.Package, opts remeta.WriteOptions) (*remeta.WriteResult, error) {
+func writeAtomic(ctx context.Context, path string, pkg *remeta.Package, opts remeta.WriteOptions) (*remeta.WriteResult, error) {
 	p, err := createPending(path)
 	if err != nil {
 		return nil, err
 	}
-	res, err := pkg.Write(p, opts)
+	res, err := pkg.Write(ctx, p, opts)
 	if err == nil {
 		err = p.commit()
 	}

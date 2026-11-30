@@ -2,6 +2,7 @@ package remeta
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"errors"
 	"fmt"
@@ -15,8 +16,9 @@ import (
 
 // Signer produces a binary (non-armored) OpenPGP detached signature over
 // data. Implement it to sign with an HSM, KMS, remote service, etc.
+// Implementations that do I/O should stop when ctx is cancelled.
 type Signer interface {
-	Sign(data []byte) ([]byte, error)
+	Sign(ctx context.Context, data []byte) ([]byte, error)
 }
 
 // OpenPGPSigner signs in-process with an OpenPGP private key.
@@ -25,7 +27,7 @@ type OpenPGPSigner struct {
 }
 
 // Sign implements Signer.
-func (s *OpenPGPSigner) Sign(data []byte) ([]byte, error) {
+func (s *OpenPGPSigner) Sign(_ context.Context, data []byte) ([]byte, error) {
 	var buf bytes.Buffer
 	cfg := &packet.Config{DefaultHash: crypto.SHA256}
 	if err := openpgp.DetachSign(&buf, s.Entity, bytes.NewReader(data), cfg); err != nil {
@@ -91,7 +93,7 @@ type GPGSigner struct {
 }
 
 // Sign implements Signer.
-func (g *GPGSigner) Sign(data []byte) ([]byte, error) {
+func (g *GPGSigner) Sign(ctx context.Context, data []byte) ([]byte, error) {
 	path := g.Path
 	if path == "" {
 		path = "gpg"
@@ -104,9 +106,9 @@ func (g *GPGSigner) Sign(data []byte) ([]byte, error) {
 		args = append(args, "--local-user", g.KeyID)
 	}
 	args = append(args, g.ExtraArgs...)
-	// Signer.Sign takes no context, and a gpg-agent pinentry prompt can
-	// legitimately wait on the user, so there is no deadline to impose here.
-	cmd := exec.Command(path, args...) //nolint:noctx // see above
+	// No deadline of our own: a gpg-agent pinentry prompt can legitimately
+	// wait on the user. Cancelling ctx kills gpg.
+	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Stdin = bytes.NewReader(data)
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
