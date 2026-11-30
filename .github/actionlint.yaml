@@ -1,0 +1,7 @@
+# actionlint's built-in list of GitHub-hosted runner labels predates the
+# Ubuntu 26.04 images. Listing them here stops the [runner-label] error;
+# delete this file once actionlint knows them.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
+    - ubuntu-26.04-arm
