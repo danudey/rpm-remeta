@@ -80,9 +80,3 @@ issues:
   # No cap. The defaults (50 issues, 3 per linter) silently hide the rest.
   max-issues-per-linter: 0
   max-same-issues: 0
-
-exclusions:
-  rules:
-    # Test files legitimately do things production code should not.
-    - path: _test\.go
-      linters: [errcheck, gosec, goconst, dupl]
