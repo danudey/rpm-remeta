@@ -86,10 +86,10 @@ func ok(t *testing.T, dir string, args ...string) result {
 
 // fails runs the binary and checks that it exits 1 with an error mentioning
 // want, and leaves the directory as it was.
-func fails(t *testing.T, dir string, env []string, want string, args ...string) result {
+func fails(t *testing.T, dir, want string, args ...string) {
 	t.Helper()
 	before := listDir(t, dir)
-	r := runCLI(t, dir, env, args...)
+	r := runCLI(t, dir, nil, args...)
 	if r.code != 1 {
 		t.Errorf("rpm-remeta %q: exit %d, want 1\nstderr: %s", args, r.code, r.stderr)
 	}
@@ -99,7 +99,6 @@ func fails(t *testing.T, dir string, env []string, want string, args ...string) 
 	if after := listDir(t, dir); !slices.Equal(before, after) {
 		t.Errorf("rpm-remeta %q: failed run changed the directory: %q -> %q", args, before, after)
 	}
-	return r
 }
 
 // listDir lists names and sizes, so both new files and rewrites show up.
@@ -213,16 +212,16 @@ func TestCLIOutputRules(t *testing.T) {
 	if err := os.WriteFile(existing, []byte("keep me"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	fails(t, dir, nil, "exists; use -f", "--release", "5", base)
+	fails(t, dir, "exists; use -f", "--release", "5", base)
 	ok(t, dir, "-f", "--release", "5", base)
 	if got := rpmtest.Query(t, existing, "%{RELEASE}"); got != "5" {
 		t.Errorf("-f output release = %q", got)
 	}
 
 	// Writing over the input needs --in-place.
-	fails(t, dir, nil, "would overwrite the input", "-o", base, "--release", "6", base)
-	fails(t, dir, nil, "would overwrite the input", "-f", "-o", "./"+base, "--release", "6", base)
-	fails(t, dir, nil, "mutually exclusive", "-o", "x.rpm", "--in-place", "--release", "6", base)
+	fails(t, dir, "would overwrite the input", "-o", base, "--release", "6", base)
+	fails(t, dir, "would overwrite the input", "-f", "-o", "./"+base, "--release", "6", base)
+	fails(t, dir, "mutually exclusive", "-o", "x.rpm", "--in-place", "--release", "6", base)
 
 	// -o into a subdirectory, flags after the positional argument.
 	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
@@ -233,7 +232,7 @@ func TestCLIOutputRules(t *testing.T) {
 		t.Errorf("sub/out.rpm release = %q", got)
 	}
 	// -o into a missing directory.
-	fails(t, dir, nil, "no such file", "-o", "missing/out.rpm", "--release", "8", base)
+	fails(t, dir, "no such file", "-o", "missing/out.rpm", "--release", "8", base)
 }
 
 func TestCLIInPlace(t *testing.T) {
@@ -325,14 +324,14 @@ func TestCLIUnsetAndEpoch(t *testing.T) {
 		t.Errorf("epoch 0 = %q", got)
 	}
 
-	fails(t, dir, nil, "required", "-o", "c.rpm", "--unset", "name", in)
-	fails(t, dir, nil, `unknown field "bogus"`, "-o", "c.rpm", "--unset", "bogus", in)
-	fails(t, dir, nil, "--epoch", "-o", "c.rpm", "--epoch", "abc", in)
-	fails(t, dir, nil, "--epoch", "-o", "c.rpm", "--epoch", "-1", in)
-	fails(t, dir, nil, "--epoch", "-o", "c.rpm", "--epoch", "4294967296", in)
-	fails(t, dir, nil, "--buildtime", "-o", "c.rpm", "--buildtime", "yesterday", in)
-	fails(t, dir, nil, "out of range", "-o", "c.rpm", "--buildtime", "-5", in)
-	fails(t, dir, nil, "no such file", "-o", "c.rpm", "--description-file", "missing.txt", in)
+	fails(t, dir, "required", "-o", "c.rpm", "--unset", "name", in)
+	fails(t, dir, `unknown field "bogus"`, "-o", "c.rpm", "--unset", "bogus", in)
+	fails(t, dir, "--epoch", "-o", "c.rpm", "--epoch", "abc", in)
+	fails(t, dir, "--epoch", "-o", "c.rpm", "--epoch", "-1", in)
+	fails(t, dir, "--epoch", "-o", "c.rpm", "--epoch", "4294967296", in)
+	fails(t, dir, "--buildtime", "-o", "c.rpm", "--buildtime", "yesterday", in)
+	fails(t, dir, "out of range", "-o", "c.rpm", "--buildtime", "-5", in)
+	fails(t, dir, "no such file", "-o", "c.rpm", "--description-file", "missing.txt", in)
 }
 
 // TestCLIDependencies replaces every dependency kind with '*' + add, and
@@ -401,8 +400,8 @@ func TestCLIRemoveByName(t *testing.T) {
 	if !slices.Contains(got, "explicitdep >= 2.0") {
 		t.Errorf("unrelated requires removed: %q", got)
 	}
-	fails(t, dir, nil, "--add-requires", "-o", "x.rpm", "--add-requires", "foo >=", in)
-	fails(t, dir, nil, "--add-requires", "-o", "x.rpm", "--add-requires", "two words", in)
+	fails(t, dir, "--add-requires", "-o", "x.rpm", "--add-requires", "foo >=", in)
+	fails(t, dir, "--add-requires", "-o", "x.rpm", "--add-requires", "two words", in)
 }
 
 func TestCLINoSyncProvides(t *testing.T) {
@@ -468,10 +467,10 @@ func TestCLISignKeyPassphrase(t *testing.T) {
 	os.WriteFile(in, mustRead(t, unsignedV4(t).Path), 0o644)
 	kr := rpmtest.TestKeyring(t)
 
-	fails(t, dir, nil, "passphrase", "-o", "o.rpm", "--sign-key", key, in)
-	fails(t, dir, nil, "unlocking", "-o", "o.rpm", "--sign-key", key, "--sign-passphrase-file", "wrong.txt", in)
-	fails(t, dir, nil, "no such file", "-o", "o.rpm", "--sign-key", "missing.asc", in)
-	fails(t, dir, nil, "parsing OpenPGP key", "-o", "o.rpm", "--sign-key", "pass.txt", in)
+	fails(t, dir, "passphrase", "-o", "o.rpm", "--sign-key", key, in)
+	fails(t, dir, "unlocking", "-o", "o.rpm", "--sign-key", key, "--sign-passphrase-file", "wrong.txt", in)
+	fails(t, dir, "no such file", "-o", "o.rpm", "--sign-key", "missing.asc", in)
+	fails(t, dir, "parsing OpenPGP key", "-o", "o.rpm", "--sign-key", "pass.txt", in)
 
 	ok(t, dir, "-o", "a.rpm", "--sign-key", key, "--sign-passphrase-file", "pass.txt", in)
 	kr.MustVerify(t, filepath.Join(dir, "a.rpm"), 1)
@@ -506,7 +505,7 @@ func TestCLIGPGName(t *testing.T) {
 			t.Fatalf("%s: GNUPGHOME: %s", fx.Name, r.stderr)
 		}
 		kr.MustVerify(t, filepath.Join(dir, "out2.rpm"), 1)
-		fails(t, dir, nil, "gpg", "-o", "out3.rpm", "--release", "4", "--gpg-name", "nobody@example.invalid", "--gpg-homedir", home, in)
+		fails(t, dir, "gpg", "-o", "out3.rpm", "--release", "4", "--gpg-name", "nobody@example.invalid", "--gpg-homedir", home, in)
 	}
 }
 
@@ -530,6 +529,6 @@ func TestCLIErrors(t *testing.T) {
 		{"mutually exclusive", []string{"--sign-key", rpmtest.Key("rsa.sec.asc"), "--gpg-name", "x", in}},
 		{"flag needs an argument", []string{in, "--release"}},
 	} {
-		fails(t, dir, nil, tc.want, tc.args...)
+		fails(t, dir, tc.want, tc.args...)
 	}
 }

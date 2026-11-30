@@ -39,6 +39,10 @@ const (
 	categoryInspection = "Inspection"
 )
 
+// Overwritten at build time by -ldflags. The default is what a `go install`
+// from source reports.
+var version = "dev"
+
 func main() {
 	if err := newCommand().Run(context.Background(), os.Args); err != nil {
 		fmt.Fprintln(os.Stderr, "rpm-remeta: error:", err)
@@ -47,6 +51,10 @@ func main() {
 }
 
 func newCommand() *cli.Command {
+	// --version sets the package's Version tag, so the tool's own version
+	// needs a flag of its own.
+	cli.VersionFlag = &cli.BoolFlag{Name: "print-version", Usage: "print the rpm-remeta version and exit"}
+
 	flags := []cli.Flag{
 		&cli.StringFlag{Name: flagOutput, Aliases: []string{"o"}, Category: categoryOutput, Usage: "output `FILE` (default: conventional NEVRA filename next to INPUT)"},
 		&cli.BoolFlag{Name: flagInPlace, Category: categoryOutput, Usage: "overwrite INPUT"},
@@ -68,15 +76,20 @@ func newCommand() *cli.Command {
 	}
 	for _, k := range remeta.DepKinds {
 		flags = append(flags,
-			&cli.StringSliceFlag{Name: "add-" + k.String(), Category: categoryDeps,
-				Usage: "add a `DEP` to " + k.String() + " (repeatable)"},
-			&cli.StringSliceFlag{Name: "remove-" + k.String(), Category: categoryDeps,
-				Usage: "remove " + k.String() + " entries named `NAME` (repeatable; '*' removes all except ones rpmbuild generated)"},
+			&cli.StringSliceFlag{
+				Name: "add-" + k.String(), Category: categoryDeps,
+				Usage: "add a `DEP` to " + k.String() + " (repeatable)",
+			},
+			&cli.StringSliceFlag{
+				Name: "remove-" + k.String(), Category: categoryDeps,
+				Usage: "remove " + k.String() + " entries named `NAME` (repeatable; '*' removes all except ones rpmbuild generated)",
+			},
 		)
 	}
 
 	return &cli.Command{
 		Name:      "rpm-remeta",
+		Version:   version,
 		Usage:     "edit the metadata of an RPM without rebuilding it",
 		ArgsUsage: "INPUT.rpm",
 		Description: `Rewrites the metadata of an RPM without rebuilding it. The payload is copied

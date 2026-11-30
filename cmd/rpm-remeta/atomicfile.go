@@ -66,7 +66,7 @@ func (p *pendingFile) commit() error {
 	// Make the new directory entry durable. Best effort: not every
 	// platform supports fsync on a directory.
 	if d, err := os.Open(filepath.Dir(p.path)); err == nil {
-		d.Sync()
+		_ = d.Sync()
 		d.Close()
 	}
 	return nil

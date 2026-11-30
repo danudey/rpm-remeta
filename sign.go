@@ -104,7 +104,9 @@ func (g *GPGSigner) Sign(data []byte) ([]byte, error) {
 		args = append(args, "--local-user", g.KeyID)
 	}
 	args = append(args, g.ExtraArgs...)
-	cmd := exec.Command(path, args...)
+	// Signer.Sign takes no context, and a gpg-agent pinentry prompt can
+	// legitimately wait on the user, so there is no deadline to impose here.
+	cmd := exec.Command(path, args...) //nolint:noctx // see above
 	cmd.Stdin = bytes.NewReader(data)
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
@@ -129,6 +131,7 @@ func isRSASignature(sig []byte) (bool, error) {
 	switch s.PubKeyAlgo {
 	case packet.PubKeyAlgoRSA, packet.PubKeyAlgoRSASignOnly:
 		return true, nil
+	default:
+		return false, nil
 	}
-	return false, nil
 }

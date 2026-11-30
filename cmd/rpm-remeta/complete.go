@@ -75,7 +75,7 @@ func shellComplete(ctx context.Context, cmd *cli.Command) {
 		// ambiguous. Treat an exact value-taking flag as "complete its value".
 		if n := len(args); n > 0 && strings.HasPrefix(args[n-1], "-") {
 			if f := lookupFlag(cmd, args[n-1]); f != nil && takesValue(f) {
-				completeFlagValue(w, cmd, f.Names()[0], args[:n-1])
+				completeFlagValue(ctx, w, cmd, f.Names()[0], args[:n-1])
 				return
 			}
 			cli.DefaultCompleteWithFlags(ctx, cmd)
@@ -92,7 +92,7 @@ func shellComplete(ctx context.Context, cmd *cli.Command) {
 	// Completing the value of the preceding flag.
 	if n := len(args); n > 0 && strings.HasPrefix(args[n-1], "-") {
 		if f := lookupFlag(cmd, args[n-1]); f != nil && takesValue(f) {
-			completeFlagValue(w, cmd, f.Names()[0], args[:n-1])
+			completeFlagValue(ctx, w, cmd, f.Names()[0], args[:n-1])
 			return
 		}
 	}
@@ -146,7 +146,7 @@ func completeFlagNames(w io.Writer, cmd *cli.Command, cur string) {
 // completeFlagValue completes the value of flag name. before holds the
 // positional words preceding the flag, which include the input RPM if the
 // user has typed it already.
-func completeFlagValue(w io.Writer, cmd *cli.Command, name string, before []string) {
+func completeFlagValue(ctx context.Context, w io.Writer, cmd *cli.Command, name string, before []string) {
 	switch name {
 	case flagOutput, flagDescFile, flagSignKey, flagPassFile:
 		return // files
@@ -154,7 +154,7 @@ func completeFlagValue(w io.Writer, cmd *cli.Command, name string, before []stri
 		fmt.Fprintln(w, "!dirs")
 		return
 	case flagGPGName:
-		completeGPGKeys(w, cmd.String(flagGPGHomedir))
+		completeGPGKeys(ctx, w, cmd.String(flagGPGHomedir))
 		return
 	}
 
@@ -273,8 +273,8 @@ func expandHome(p string) string {
 }
 
 // completeGPGKeys lists secret keys known to gpg.
-func completeGPGKeys(w io.Writer, homedir string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+func completeGPGKeys(ctx context.Context, w io.Writer, homedir string) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	args := []string{"--batch", "--with-colons", "--list-secret-keys"}
 	if homedir != "" {

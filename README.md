@@ -1,5 +1,7 @@
 # rpm-remeta
 
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/danudey/rpm-remeta/badge)](https://scorecard.dev/viewer/?uri=github.com/danudey/rpm-remeta)
+
 Edit the metadata of an existing RPM (name, version, release, epoch, summary,
 dependencies, ...) without rebuilding it. The payload is copied unchanged.
 Works with rpm v4 and v6 packages.

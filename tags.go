@@ -32,8 +32,9 @@ func (t TagType) size() int {
 		return 4
 	case TypeInt64:
 		return 8
+	default:
+		return 0
 	}
-	return 0
 }
 
 // Region tags.

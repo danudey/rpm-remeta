@@ -87,8 +87,9 @@ func (f DepFlags) op() string {
 		return ">="
 	case SenseGreater:
 		return ">"
+	default:
+		return ""
 	}
-	return ""
 }
 
 // String formats the dependency as rpm does ("name >= 1.0").

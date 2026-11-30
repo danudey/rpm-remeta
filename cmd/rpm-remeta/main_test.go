@@ -122,9 +122,11 @@ func TestEditRun(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "out.rpm")
 	cmd := newCommand()
 	cmd.Writer = &bytes.Buffer{}
-	err := cmd.Run(context.Background(), []string{"rpm-remeta", "-o", out,
+	err := cmd.Run(context.Background(), []string{
+		"rpm-remeta", "-o", out,
 		"-remove-conflicts", "*", "-add-conflicts", "newthing < 3",
-		"-remove-requires", "*", "-name", "tinier", fixture})
+		"-remove-requires", "*", "-name", "tinier", fixture,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

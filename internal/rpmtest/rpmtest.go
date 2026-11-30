@@ -57,8 +57,12 @@ func Fixtures(t testing.TB) []Fixture {
 		format int
 		signer string
 	}{
-		{"v4", 4, ""}, {"v4-rsa", 4, "rsa"}, {"v4-ed25519", 4, "ed25519"},
-		{"v6", 6, ""}, {"v6-rsa", 6, "rsa"}, {"v6-ed25519", 6, "ed25519"},
+		{"v4", 4, ""},
+		{"v4-rsa", 4, "rsa"},
+		{"v4-ed25519", 4, "ed25519"},
+		{"v6", 6, ""},
+		{"v6-rsa", 6, "rsa"},
+		{"v6-ed25519", 6, "ed25519"},
 	} {
 		p := filepath.Join(Testdata(), "remeta-fixture-1.4.2-3.fx.x86_64."+v.suffix+".rpm")
 		if _, err := os.Stat(p); err != nil {
