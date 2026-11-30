@@ -1,0 +1,134 @@
+package remeta
+
+import (
+	"bytes"
+	"crypto"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"time"
+
+	"github.com/ProtonMail/go-crypto/openpgp"
+	"github.com/ProtonMail/go-crypto/openpgp/packet"
+)
+
+// Signer produces a binary (non-armored) OpenPGP detached signature over
+// data. Implement it to sign with an HSM, KMS, remote service, etc.
+type Signer interface {
+	Sign(data []byte) ([]byte, error)
+}
+
+// OpenPGPSigner signs in-process with an OpenPGP private key.
+type OpenPGPSigner struct {
+	Entity *openpgp.Entity
+}
+
+// Sign implements Signer.
+func (s *OpenPGPSigner) Sign(data []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	cfg := &packet.Config{DefaultHash: crypto.SHA256}
+	if err := openpgp.DetachSign(&buf, s.Entity, bytes.NewReader(data), cfg); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// LoadOpenPGPSigner reads an armored or binary OpenPGP secret key from r.
+// If the key is passphrase-protected, passphrase is used to unlock it.
+func LoadOpenPGPSigner(r io.Reader, passphrase []byte) (*OpenPGPSigner, error) {
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	ents, err := openpgp.ReadArmoredKeyRing(bytes.NewReader(raw))
+	if err != nil {
+		ents, err = openpgp.ReadKeyRing(bytes.NewReader(raw))
+		if err != nil {
+			return nil, fmt.Errorf("parsing OpenPGP key: %w", err)
+		}
+	}
+	for _, e := range ents {
+		if e.PrivateKey == nil {
+			continue
+		}
+		if _, ok := e.SigningKey(time.Now()); !ok {
+			continue
+		}
+		if e.PrivateKey.Encrypted || anySubkeyEncrypted(e) {
+			if len(passphrase) == 0 {
+				return nil, errors.New("OpenPGP key is passphrase-protected; no passphrase given")
+			}
+			if err := e.DecryptPrivateKeys(passphrase); err != nil {
+				return nil, fmt.Errorf("unlocking OpenPGP key: %w", err)
+			}
+		}
+		return &OpenPGPSigner{Entity: e}, nil
+	}
+	return nil, errors.New("no usable OpenPGP secret signing key found")
+}
+
+func anySubkeyEncrypted(e *openpgp.Entity) bool {
+	for _, s := range e.Subkeys {
+		if s.PrivateKey != nil && s.PrivateKey.Encrypted {
+			return true
+		}
+	}
+	return false
+}
+
+// GPGSigner signs by invoking the gpg binary, so keys held by gpg-agent,
+// smartcards, etc. can be used.
+type GPGSigner struct {
+	// KeyID is passed to gpg --local-user (key ID, fingerprint or user ID).
+	KeyID string
+	// Path to gpg; defaults to "gpg".
+	Path string
+	// Homedir, if set, is passed as --homedir.
+	Homedir string
+	// ExtraArgs are appended to the gpg command line.
+	ExtraArgs []string
+}
+
+// Sign implements Signer.
+func (g *GPGSigner) Sign(data []byte) ([]byte, error) {
+	path := g.Path
+	if path == "" {
+		path = "gpg"
+	}
+	args := []string{"--no-armor", "--detach-sign", "--digest-algo", "sha256", "--output", "-"}
+	if g.Homedir != "" {
+		args = append(args, "--homedir", g.Homedir)
+	}
+	if g.KeyID != "" {
+		args = append(args, "--local-user", g.KeyID)
+	}
+	args = append(args, g.ExtraArgs...)
+	cmd := exec.Command(path, args...)
+	cmd.Stdin = bytes.NewReader(data)
+	var out, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("gpg: %w: %s", err, bytes.TrimSpace(stderr.Bytes()))
+	}
+	return out.Bytes(), nil
+}
+
+// isRSASignature parses an OpenPGP signature packet and reports whether it
+// was made with an RSA key (rpm stores RSA and non-RSA signatures under
+// different tags).
+func isRSASignature(sig []byte) (bool, error) {
+	p, err := packet.Read(bytes.NewReader(sig))
+	if err != nil {
+		return false, fmt.Errorf("signer returned an invalid OpenPGP signature: %w", err)
+	}
+	s, ok := p.(*packet.Signature)
+	if !ok {
+		return false, fmt.Errorf("signer returned %T, not an OpenPGP signature", p)
+	}
+	switch s.PubKeyAlgo {
+	case packet.PubKeyAlgoRSA, packet.PubKeyAlgoRSASignOnly:
+		return true, nil
+	}
+	return false, nil
+}
