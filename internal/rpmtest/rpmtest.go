@@ -256,11 +256,13 @@ func (k *Keyring) MustVerify(t testing.TB, file string, wantSigs int) Check {
 }
 
 // InstallTest runs an rpm install transaction test (--test) of file against
-// an empty private database; nothing is written to the filesystem. Dependencies are not checked (--nodeps).
+// an empty private database; nothing is written to the filesystem. Dependencies are not checked (--nodeps), and the
+// package's architecture is not checked against the host's (--ignorearch), so
+// the x86_64 fixtures also install on arm64 runners.
 func InstallTest(t testing.TB, file string) {
 	t.Helper()
 	Need(t, "rpm")
 	db := t.TempDir()
 	Run(t, "rpm", "--dbpath", db, "--initdb")
-	Run(t, "rpm", "--dbpath", db, "--nodeps", "--nosignature", "--noplugins", "--test", "-i", file)
+	Run(t, "rpm", "--dbpath", db, "--nodeps", "--nosignature", "--noplugins", "--ignorearch", "--test", "-i", file)
 }
