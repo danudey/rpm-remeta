@@ -74,7 +74,7 @@ jobs:
           persist-credentials: false
 
       - name: Lint the workflow files
-        uses: reviewdog/action-actionlint@619a81ec64ff8c0211cd6146eb2b21e8f1d7f440 # v1.81.1
+        uses: reviewdog/action-actionlint@ae857e78c1b42b3d0a49637181b09d3d56d402b4 # v1.84.1
         with:
           # Annotate the diff on a pull request; fall back to a plain check
           # run elsewhere, because there is no diff to annotate on a push.
@@ -100,7 +100,7 @@ jobs:
           persist-credentials: false
 
       - name: Audit the workflows
-        uses: zizmorcore/zizmor-action@53290badfa369cb0bf7ad16342cb62c2fa47ac7b # v0.8.0
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           # Workflows, composite actions, and dependabot.yml. The default
           # collection mode skips some of those.
