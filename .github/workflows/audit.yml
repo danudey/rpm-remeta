@@ -71,7 +71,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: ${{ env.WORKING_DIRECTORY }}/go.sum
@@ -102,7 +102,7 @@ jobs:
           persist-credentials: false
 
       - name: Scan the lock file
-        uses: google/osv-scanner-action/osv-scanner-action@b1d267aea5211fa648d9d442fa64b90dbdcbdd36 # v2.7.0
+        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
         # Exits non-zero when it finds anything, and finding something is the
         # normal state of a dependency tree of any size. The upload below is
         # the deliverable; use the alerts to decide what is worth acting on.
@@ -115,7 +115,7 @@ jobs:
             ./
 
       - name: Upload to code scanning
-        uses: github/codeql-action/upload-sarif@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: osv-scanner.sarif
           category: osv-scanner
