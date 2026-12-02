@@ -6,9 +6,21 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	remeta "github.com/danudey/rpm-remeta"
 )
+
+// printable returns s unchanged if it is safe to print to a terminal, and
+// quoted Go-style (control characters escaped) otherwise.
+func printable(s string) string {
+	for _, r := range s {
+		if !unicode.IsPrint(r) && r != '\t' {
+			return strconv.Quote(s)
+		}
+	}
+	return s
+}
 
 func sameFile(a, b string) bool {
 	sa, err1 := os.Stat(a)
@@ -63,7 +75,7 @@ func printTags(title string, h *remeta.Header) {
 }
 
 func printPackage(p *remeta.Package) {
-	fmt.Printf("%-13s %s\n", "nevra:", p.NEVRA())
+	fmt.Printf("%-13s %s\n", "nevra:", printable(p.NEVRA()))
 	if e, ok := p.Epoch(); ok {
 		fmt.Printf("%-13s %d\n", "epoch:", e)
 	}
@@ -72,8 +84,13 @@ func printPackage(p *remeta.Package) {
 		if v == "" {
 			continue
 		}
-		if strings.Contains(v, "\n") {
-			v = "\n    " + strings.ReplaceAll(v, "\n", "\n    ")
+		lines := strings.Split(v, "\n")
+		for i, l := range lines {
+			lines[i] = printable(l)
+		}
+		v = strings.Join(lines, "\n    ")
+		if len(lines) > 1 {
+			v = "\n    " + v
 		}
 		fmt.Printf("%-13s %s\n", f.Name+":", v)
 	}
@@ -88,7 +105,7 @@ func printPackage(p *remeta.Package) {
 		}
 		fmt.Printf("%s:\n", k)
 		for _, d := range ds {
-			fmt.Printf("    %s\n", d)
+			fmt.Printf("    %s\n", printable(d.String()))
 		}
 	}
 }

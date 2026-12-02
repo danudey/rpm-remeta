@@ -54,9 +54,30 @@ Behaviour worth knowing:
 
 - **Signatures.** Any header change invalidates existing signatures. Without
   `--sign-key`/`--gpg-name` they are removed and a warning is printed.
-- **Self-provides.** After a name/EVR change, `name = EVR`, `name(arch) = EVR`
-  and `config(name) = EVR` provides/requires are updated. Disable with
-  `--no-sync-provides`.
+  Signing replaces existing signatures (with a warning when they were made
+  by other keys), except that signing an otherwise unchanged rpm v6 package
+  adds the new signature to the ones it has.
+- **EdDSA on rpm v4 packages.** rpm older than 4.16 (e.g. EL8's rpm 4.14)
+  cannot verify EdDSA (Ed25519) signatures: it reports the header signature
+  as BAD and refuses to install the package. Packages signed by `rpmsign`
+  behave the same. Sign v4 packages meant for those systems with an RSA key;
+  rpm-remeta warns when it signs a v4 package with an EdDSA key.
+- **Validation.** Values are checked the way rpmbuild checks a spec file:
+  names, versions and releases use rpmbuild's character sets, no field may
+  contain control characters, and dependencies follow rpmbuild's syntax.
+  Rich dependencies such as `"(foo >= 2 if bar)"` are supported. Edits that
+  introduce `~` or `^` in a version, or a rich dependency, add the
+  matching `rpmlib()` requirement as rpmbuild would.
+- **Self-provides.** After a name/EVR change, `name = EVR`,
+  `name(isa) = EVR` (isa being rpm's ISA marker, e.g. `x86-64`) and
+  `config(name) = EVR` provides/requires are updated; other `name(...)`
+  provides are left alone. Disable with `--no-sync-provides`.
+- **Default output name.** `NAME-VERSION-RELEASE.ARCH.rpm` (`.src.rpm` or
+  `.nosrc.rpm` for source packages) next to the input. If those values would
+  not make a plain file name (a `/`, a leading `.`, control characters),
+  rpm-remeta refuses and asks for `-o`.
+- **sourcerpm.** It cannot be removed from a binary package (rpm would then
+  treat it as a source package) or set to an empty value.
 - **`--remove-KIND '*'`** keeps dependencies rpmbuild added on its own:
   `rpmlib(...)`, scriptlet interpreters (`/bin/sh`), generator output
   (sonames, `rtld(GNU_HASH)`, script interpreters), `config(name)`, and the
@@ -67,7 +88,14 @@ Behaviour worth knowing:
   complete new one. On Linux the new file is an anonymous `O_TMPFILE` inode
   linked into place after fsync; elsewhere (or on filesystems without
   `O_TMPFILE`) it is a hidden `os.CreateTemp` file renamed over the target.
-  Replacing an existing file keeps its permissions.
+  Without `-f`, nothing at the output path is ever replaced, not even a
+  dangling symlink.
+- **Permissions.** A new output file gets the input's permissions, limited
+  by the umask (never wider than the input). `--in-place` keeps the file's
+  permissions and, where allowed, its owner and group. It follows a symlink
+  and replaces its target, but as the file is replaced rather than rewritten,
+  hard links to it are broken and extended attributes, ACLs and SELinux
+  labels are not kept.
 
 ## Testing
 
@@ -103,9 +131,10 @@ pkg.Set(remeta.FieldName, "foo-nightly")
 pkg.SyncSelfProvides()
 pkg.AddDependency(remeta.Requires, remeta.Dependency{Name: "bash"})
 
-out, _ := os.Create(pkg.Filename())
-res, err := pkg.Write(out, remeta.WriteOptions{Signer: nil})
-// res.SignatureRemoved / res.Signed / res.Modified
+name, err := pkg.SafeFilename() // Filename() without the safety checks
+out, _ := os.Create(name)
+res, err := pkg.Write(ctx, out, remeta.WriteOptions{Signer: nil})
+// res.SignatureRemoved / res.SignaturesReplaced / res.Signed / res.Modified
 ```
 
 `Signer` is a one-method interface (`Sign([]byte) ([]byte, error)` returning a

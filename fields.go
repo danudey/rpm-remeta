@@ -1,6 +1,7 @@
 package remeta
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -51,17 +52,19 @@ var Fields = []Field{
 // first (default locale) value is returned.
 func (p *Package) Get(f Field) string { return p.Header.String(f.Tag) }
 
-// Set changes the value of f.
+// Set changes the value of f. Values are checked the way rpmbuild checks
+// spec files: name, version and release are restricted to the characters
+// rpmbuild accepts, and no field may contain control characters (the
+// description may contain newlines and tabs, other fields tabs only).
+//
+// Setting sourcerpm on an rpm v6 package also updates its SOURCENEVR tag,
+// using the package's current epoch.
 func (p *Package) Set(f Field, value string) error {
-	if f.identifier {
-		if err := validateIdentifier(f.Name, value, f.Tag != TagName); err != nil {
-			return err
-		}
+	if err := f.validate(value); err != nil {
+		return err
 	}
-	if f.Tag == TagSourceRPM && p.Header.Has(TagSourceNEVR) {
-		// rpm v6 records the source NEVR separately; keep it in step.
-		nevr := strings.TrimSuffix(strings.TrimSuffix(value, ".rpm"), ".src")
-		if err := p.Header.SetStrings(TagSourceNEVR, TypeString, nevr); err != nil {
+	if f.Tag == TagSourceRPM {
+		if err := p.syncSourceNEVR(value); err != nil {
 			return err
 		}
 	}
@@ -92,28 +95,58 @@ func (p *Package) Set(f Field, value string) error {
 }
 
 // Unset removes an optional field.
+//
+// sourcerpm cannot be removed from a binary package: rpm treats a package
+// without it as a source package. Removing it also removes SOURCENEVR.
 func (p *Package) Unset(f Field) error {
 	if f.Required {
 		return fmt.Errorf("%s is required and cannot be removed", f.Name)
 	}
+	if f.Tag == TagSourceRPM && p.Header.Has(TagSourceRPM) && !p.IsSource() {
+		return errors.New("sourcerpm cannot be removed from a binary package: rpm would treat the result as a source package")
+	}
 	p.Header.Delete(f.Tag)
+	if f.Tag == TagSourceRPM {
+		p.Header.Delete(TagSourceNEVR)
+	}
 	return nil
 }
 
-func validateIdentifier(what, v string, noDash bool) error {
-	if v == "" {
-		return fmt.Errorf("%s must not be empty", what)
+func (f Field) validate(v string) error {
+	switch {
+	case f.Tag == TagName:
+		return validateName(v)
+	case f.identifier:
+		return validateVerRel(f.Name, v)
+	case f.Tag == TagSourceRPM && v == "":
+		return errors.New("sourcerpm must not be empty")
 	}
-	if strings.ContainsAny(v, " \t\r\n/") {
-		return fmt.Errorf("%s %q contains whitespace or '/'", what, v)
+	return validateText(f.Name, v, f.Tag == TagDescription)
+}
+
+// syncSourceNEVR keeps rpm v6's SOURCENEVR ("name-[epoch:]version-release"
+// of the source package) in step with a new sourcerpm file name.
+func (p *Package) syncSourceNEVR(srpm string) error {
+	if !p.Header.Has(TagSourceNEVR) {
+		return nil
 	}
-	if noDash && strings.Contains(v, "-") {
-		return fmt.Errorf("%s %q must not contain '-'", what, v)
+	nvr, ok := strings.CutSuffix(srpm, ".src.rpm")
+	if !ok {
+		nvr, ok = strings.CutSuffix(srpm, ".nosrc.rpm")
 	}
-	if what != "name" && strings.Contains(v, ":") {
-		return fmt.Errorf("%s %q must not contain ':'", what, v)
+	r := strings.LastIndexByte(nvr, '-')
+	v := -1
+	if r > 0 {
+		v = strings.LastIndexByte(nvr[:r], '-')
 	}
-	return nil
+	if !ok || v <= 0 || r == len(nvr)-1 || v == r-1 {
+		return fmt.Errorf("sourcerpm %q is not of the form NAME-VERSION-RELEASE.src.rpm", srpm)
+	}
+	nevr := nvr
+	if e, ok := p.Epoch(); ok {
+		nevr = nvr[:v+1] + strconv.FormatUint(uint64(e), 10) + ":" + nvr[v+1:]
+	}
+	return p.Header.SetStrings(TagSourceNEVR, TypeString, nevr)
 }
 
 // Name returns the package name.
@@ -178,14 +211,47 @@ func (p *Package) NEVR() string { return p.Name() + "-" + p.EVR() }
 func (p *Package) NEVRA() string { return p.NEVR() + "." + p.Arch() }
 
 // Filename returns the conventional file name for the package in its
-// current state, e.g. "foo-1.0-1.el9.x86_64.rpm".
+// current state, e.g. "foo-1.0-1.el9.x86_64.rpm", or "foo-1.0-1.src.rpm"
+// ("nosrc.rpm" when sources are left out) for a source package.
+//
+// The name is built from header values as they are. For a package that
+// may not be trustworthy use SafeFilename, which refuses values that could
+// make the result escape the directory it is joined to.
 func (p *Package) Filename() string {
-	return fmt.Sprintf("%s-%s-%s.%s.rpm", p.Name(), p.Version(), p.Release(), p.Arch())
+	return fmt.Sprintf("%s-%s-%s.%s.rpm", p.Name(), p.Version(), p.Release(), p.filenameArch())
+}
+
+func (p *Package) filenameArch() string {
+	switch {
+	case !p.IsSource():
+		return p.Arch()
+	case p.Header.Has(TagNoSource) || p.Header.Has(TagNoPatch):
+		return "nosrc"
+	default:
+		return "src"
+	}
+}
+
+// SafeFilename returns Filename, or an error if a component it is built
+// from (name, version, release, architecture) is empty, starts with '.',
+// or contains '/', '\\' or control characters, so the result is always a
+// plain file name.
+func (p *Package) SafeFilename() (string, error) {
+	for _, c := range []struct{ what, v string }{
+		{"name", p.Name()}, {"version", p.Version()}, {"release", p.Release()}, {"architecture", p.filenameArch()},
+	} {
+		if c.v == "" || strings.HasPrefix(c.v, ".") || strings.ContainsAny(c.v, "/\\") ||
+			strings.ContainsFunc(c.v, isControl) {
+			return "", fmt.Errorf("package %s %q is unsafe in a file name", c.what, c.v)
+		}
+	}
+	return p.Filename(), nil
 }
 
 // SyncSelfProvides updates dependencies that described the package's
-// original identity to match its current name and EVR: the "name",
-// "name(arch)" and "config(name)" provides, and the "config(name)" requires
+// original identity to match its current name and EVR: the "name" and
+// "config(name)" provides, the "name(isa) = EVR" provide (isa being an rpm
+// ISA marker such as "x86-64"; other "name(...)" provides are left alone), and the "config(name)" requires
 // rpmbuild adds for packages with %config files. Versions are updated only
 // where they were "= original EVR". It returns the number of entries changed.
 func (p *Package) SyncSelfProvides() (int, error) {
@@ -222,7 +288,7 @@ func (p *Package) syncSelfDeps(kind DepKind) (int, error) {
 			continue
 		case d.Name == oldName:
 			name = newName
-		case strings.HasPrefix(d.Name, oldName+"(") && strings.HasSuffix(d.Name, ")"):
+		case isISAProvide(oldName, d.Name) && d.Flags&SenseMask == SenseEqual && (d.Version == oldEVR || d.Version == oldVR):
 			name = newName + d.Name[len(oldName):]
 		default:
 			continue

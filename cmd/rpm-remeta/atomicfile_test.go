@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -37,18 +38,53 @@ func testPending(t *testing.T, wantUnnamed bool) {
 	} else if !wantUnnamed && len(names) != 1 {
 		t.Errorf("fallback: want one temp file before commit, got %q", names)
 	}
-	if err := p.commit(); err != nil {
+	// The requested mode is set exactly (no umask), and an owner change
+	// that is not permitted (chown to root as non-root) is not an error.
+	if err := p.commit(target{path: dst, mode: 0o640, uid: 0, gid: 0}); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(dst); string(b) != "one" {
 		t.Errorf("content = %q", b)
 	}
-	if st, _ := os.Stat(dst); st.Mode().Perm() != 0o644 {
+	if st, _ := os.Stat(dst); st.Mode().Perm() != 0o640 {
 		t.Errorf("new file mode = %v", st.Mode().Perm())
 	}
 
-	// Replacing an existing file keeps its mode and leaves no temp files.
-	os.Chmod(dst, 0o600)
+	// Without replace, an existing file is never replaced.
+	p, err = createPending(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(p, "clobber")
+	if err := p.commit(target{path: dst, mode: 0o644, uid: -1, gid: -1}); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("commit over an existing file without replace: %v", err)
+	}
+	p.discard()
+	if b, _ := os.ReadFile(dst); string(b) != "one" {
+		t.Errorf("content after refused commit = %q", b)
+	}
+	if names := dirNames(t, dir); len(names) != 1 {
+		t.Errorf("leftovers after refused commit: %q", names)
+	}
+	// ... and neither is a dangling symlink.
+	link := filepath.Join(dir, "link.rpm")
+	if err := os.Symlink("nowhere", link); err != nil {
+		t.Fatal(err)
+	}
+	p, err = createPending(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.commit(target{path: link, mode: 0o644, uid: -1, gid: -1}); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("commit over a dangling symlink without replace: %v", err)
+	}
+	p.discard()
+	if l, err := os.Readlink(link); err != nil || l != "nowhere" {
+		t.Errorf("symlink changed: %q %v", l, err)
+	}
+	os.Remove(link)
+
+	// Replacing an existing file leaves no temp files.
 	old, _ := os.Open(dst) // e.g. the input in --in-place mode
 	defer old.Close()
 	p, err = createPending(dst)
@@ -56,7 +92,7 @@ func testPending(t *testing.T, wantUnnamed bool) {
 		t.Fatal(err)
 	}
 	io.WriteString(p, "two")
-	if err := p.commit(); err != nil {
+	if err := p.commit(target{path: dst, mode: 0o600, replace: true, uid: os.Getuid(), gid: os.Getgid()}); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(dst); string(b) != "two" {

@@ -110,7 +110,8 @@ func TestSetEveryField(t *testing.T) {
 				}
 			}
 			if fx.Format == 6 {
-				if got := p2.Header.String(TagSourceNEVR); got != "new-name-9.8-7" {
+				// SOURCENEVR carries the package's epoch, as rpmbuild writes it.
+				if got := p2.Header.String(TagSourceNEVR); got != "new-name-2:9.8-7" {
 					t.Errorf("SOURCENEVR = %q", got)
 				}
 			}
@@ -154,7 +155,33 @@ func TestIdentifierValidation(t *testing.T) {
 		ok bool
 	}{
 		{FieldName, "foo-bar", true},
-		{FieldName, "perl-File::Spec", true}, // ':' allowed in names
+		{FieldName, "perl-File::Spec", false}, // rpmbuild: Illegal char ':'
+		{FieldName, "_foo", true},
+		{FieldName, "foo%{x}", true},
+		{FieldName, "-rf", false},
+		{FieldName, ".foo", false},
+		{FieldName, "+foo", false},
+		{FieldName, "foo..bar", false},
+		{FieldName, "foo>=1(bar);x", false},
+		{FieldName, "pkgé", false},
+		{FieldName, "a\x1bb", false},
+		{FieldName, "a\x01b", false},
+		{FieldName, "a\\b", false},
+		{FieldVersion, "1.0(beta)<2,é", false},
+		{FieldVersion, "1..2", false},
+		{FieldVersion, ".1", true},
+		{FieldVersion, "1/2", false},
+		{FieldRelease, "x*?", false},
+		{FieldRelease, "_1", true},
+		{FieldSummary, "esc\x1b[31mred", false},
+		{FieldSummary, "two\nlines", false},
+		{FieldSummary, "tab\tok", true},
+		{FieldDescription, "two\nlines\tand a tab", true},
+		{FieldDescription, "cr\r\n", false},
+		{FieldVendor, "bell\a", false},
+		{FieldVendor, "c1\u0085", false},
+		{FieldVendor, "Ünïcode ok", true},
+		{FieldSourceRPM, "", false},
 		{FieldName, "foo+bar_baz.1", true},
 		{FieldName, "", false},
 		{FieldName, "a b", false},
@@ -185,6 +212,13 @@ func TestUnset(t *testing.T) {
 	p, _ := openFixture(t, formats(t)[0])
 	for _, f := range Fields {
 		err := p.Unset(f)
+		if f == FieldSourceRPM {
+			// Covered by TestUnsetSourceRPM.
+			if err == nil {
+				t.Error("Unset(sourcerpm) of a binary package succeeded")
+			}
+			continue
+		}
 		if f.Required != (err != nil) {
 			t.Errorf("Unset(%s) = %v, required=%v", f.Name, err, f.Required)
 		}
@@ -277,16 +311,27 @@ func TestSyncSelfProvides(t *testing.T) {
 		requires: []string{"config(remeta-fixture) = 1.4.2-3.fx"},
 		changed:  4,
 	}, {
-		// A provide that merely starts with the name is not a self-provide.
+		// A provide that merely starts with the name is not a self-provide,
+		// and neither is name(...) unless it is name(isa) = EVR: a spec's
+		// own "Provides: name(module::Foo)" (think perl(Foo) in a package
+		// called perl) must survive a rename.
 		name: "lookalike provides untouched",
 		edit: func(p *Package) {
 			must(t, p.AddDependency(Provides, Dependency{Name: "remeta-fixture-extra", Flags: SenseEqual, Version: "2:1.4.2-3.fx"}))
 			must(t, p.AddDependency(Provides, Dependency{Name: "remeta-fixture(other)", Flags: SenseEqual, Version: "9"}))
+			must(t, p.AddDependency(Provides, Dependency{Name: "remeta-fixture(module::Foo)", Flags: SenseEqual, Version: "3"}))
+			must(t, p.AddDependency(Provides, Dependency{Name: "remeta-fixture(module::Bar)", Flags: SenseEqual, Version: "2:1.4.2-3.fx"}))
+			must(t, p.AddDependency(Provides, Dependency{Name: "remeta-fixture(aarch-64)", Flags: SenseGreater | SenseEqual, Version: "2:1.4.2-3.fx"}))
+			must(t, p.AddDependency(Provides, Dependency{Name: "remeta-fixture(ppc-64)", Flags: SenseEqual, Version: "1"}))
 			must(t, p.Set(FieldName, "x"))
 		},
-		provides: []string{"config(x) = 2:1.4.2-3.fx", "remeta-compat = 1.4", "remeta-fixture-extra = 2:1.4.2-3.fx", "virtual-thing", "x = 2:1.4.2-3.fx", "x(other) = 9", "x(x86-64) = 2:1.4.2-3.fx"},
+		provides: []string{
+			"config(x) = 2:1.4.2-3.fx", "remeta-compat = 1.4", "remeta-fixture(aarch-64) >= 2:1.4.2-3.fx",
+			"remeta-fixture(module::Bar) = 2:1.4.2-3.fx", "remeta-fixture(module::Foo) = 3", "remeta-fixture(other) = 9",
+			"remeta-fixture(ppc-64) = 1", "remeta-fixture-extra = 2:1.4.2-3.fx", "virtual-thing", "x = 2:1.4.2-3.fx", "x(x86-64) = 2:1.4.2-3.fx",
+		},
 		requires: []string{"config(x) = 2:1.4.2-3.fx"},
-		changed:  5, // includes x(other), renamed but its version kept
+		changed:  4,
 	}} {
 		for _, fx := range formats(t) {
 			t.Run(tc.name+"/"+fx.Name, func(t *testing.T) {

@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -57,7 +59,7 @@ func newCommand() *cli.Command {
 
 	flags := []cli.Flag{
 		&cli.StringFlag{Name: flagOutput, Aliases: []string{"o"}, Category: categoryOutput, Usage: "output `FILE` (default: conventional NEVRA filename next to INPUT)"},
-		&cli.BoolFlag{Name: flagInPlace, Category: categoryOutput, Usage: "overwrite INPUT"},
+		&cli.BoolFlag{Name: flagInPlace, Category: categoryOutput, Usage: "replace INPUT (through a symlink: its target)"},
 		&cli.BoolFlag{Name: flagForce, Aliases: []string{"f"}, Category: categoryOutput, Usage: "overwrite OUTPUT if it exists"},
 		&cli.BoolFlag{Name: flagShow, Category: categoryInspection, Usage: "print the package metadata and exit"},
 		&cli.BoolFlag{Name: flagShowTags, Category: categoryInspection, Usage: "print the raw signature and header tags and exit"},
@@ -96,12 +98,24 @@ func newCommand() *cli.Command {
 unchanged. If the package is signed, editing it invalidates the signature:
 the signature is removed (with a warning) unless a signing key is given.
 
-Dependencies are written "NAME" or "NAME OP VERSION" (OP: < <= = >= >).
+Dependencies are written "NAME" or "NAME OP VERSION" (OP: < <= = >= >), or as
+a rich dependency in parentheses, e.g. "(foo >= 2 if bar)". Values are checked
+the way rpmbuild checks a spec file.
 Edits are applied in a fixed order, not command-line order: fields, then
 self-provides sync, then for each dependency kind all removals before all
 additions. --remove-KIND '*' keeps dependencies rpmbuild generated itself
 (rpmlib(), scriptlet interpreters, sonames, config(), self-provides); remove
 those by name.
+
+Output is written to a new file that is renamed into place, so a reader
+never sees a partial package. The new file gets INPUT's permissions (minus
+the umask); --in-place keeps the file's permissions and, where allowed, its
+owner and group, follows a symlink to its target, but breaks hard links and
+does not keep extended attributes or SELinux labels. Without -f an existing
+file (or symlink) at the output path is never replaced.
+
+Signing replaces existing signatures, except that signing an otherwise
+unchanged rpm v6 package adds the new signature to the existing ones.
 
 Shell completion (completes current values and dependencies from INPUT):
    bash: source <(rpm-remeta completion bash)
@@ -131,6 +145,10 @@ func action(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	defer in.Close()
+	inInfo, err := in.Stat()
+	if err != nil {
+		return err
+	}
 
 	if cmd.Bool(flagShow) {
 		printPackage(pkg)
@@ -151,7 +169,7 @@ func action(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
-	out, err := outputPath(cmd, input, pkg)
+	target, err := outputTarget(cmd, input, inInfo, pkg)
 	if err != nil {
 		return err
 	}
@@ -159,23 +177,54 @@ func action(ctx context.Context, cmd *cli.Command) error {
 		fmt.Fprintln(os.Stderr, "rpm-remeta: warning: no changes requested; output is identical to input")
 	}
 
-	res, err := writeAtomic(ctx, out, pkg, remeta.WriteOptions{Signer: signer})
+	res, err := writeAtomic(ctx, target, pkg, remeta.WriteOptions{Signer: signer})
 	if err != nil {
 		return err
 	}
 	if res.SignatureRemoved {
 		fmt.Fprintln(os.Stderr, "rpm-remeta: WARNING: the input package was signed; the signature is no longer valid and has been REMOVED. Use --sign-key or --gpg-name to re-sign.")
 	}
+	switch {
+	case res.SignaturesReplaced && res.Modified:
+		fmt.Fprintln(os.Stderr, "rpm-remeta: warning: the edit invalidated the package's signature(s) by other keys; only the new signature remains")
+	case res.SignaturesReplaced:
+		fmt.Fprintln(os.Stderr, "rpm-remeta: warning: the package's existing signature(s) by other keys were replaced by the new signature (an rpm v4 package holds one signature)")
+	}
+	if res.Signed && pkg.FormatVersion() < 6 && isEdDSA(res.SignatureAlgorithm) {
+		fmt.Fprintf(os.Stderr, "rpm-remeta: warning: signed an rpm v4 package with an %s key; rpm < 4.16 (e.g. EL8) cannot verify EdDSA signatures and will refuse to install this package\n", res.SignatureAlgorithm)
+	}
 	status := ""
 	if res.Signed {
 		status = " (signed)"
 	}
-	fmt.Printf("wrote %s: %s%s\n", out, pkg.NEVRA(), status)
+	fmt.Printf("wrote %s: %s%s\n", printable(target.path), printable(pkg.NEVRA()), status)
 	return nil
 }
 
+func isEdDSA(algo string) bool { return algo == "EdDSA" || algo == "Ed25519" || algo == "Ed448" }
+
+// maxEpoch is the largest epoch rpm handles: it compares epochs as signed
+// 32-bit integers.
+const maxEpoch = math.MaxInt32
+
 // applyEdits applies every requested change, in a fixed order.
 func applyEdits(cmd *cli.Command, pkg *remeta.Package) error {
+	// The epoch goes first so that a new sourcerpm's SOURCENEVR (rpm v6)
+	// picks it up.
+	if cmd.IsSet(flagEpoch) {
+		if e := cmd.String(flagEpoch); e == "none" || e == "" {
+			pkg.ClearEpoch()
+		} else {
+			n, err := strconv.ParseUint(e, 10, 32)
+			if err != nil {
+				return fmt.Errorf("--epoch: %w", err)
+			}
+			if n > maxEpoch {
+				return fmt.Errorf("--epoch: %d is out of range (at most %d)", n, maxEpoch)
+			}
+			pkg.SetEpoch(uint32(n))
+		}
+	}
 	for _, f := range remeta.Fields {
 		if cmd.IsSet(f.Name) {
 			if err := pkg.Set(f, cmd.String(f.Name)); err != nil {
@@ -188,7 +237,8 @@ func applyEdits(cmd *cli.Command, pkg *remeta.Package) error {
 		if err != nil {
 			return err
 		}
-		if err := pkg.Set(remeta.FieldDescription, strings.TrimRight(string(b), "\n")); err != nil {
+		desc := strings.ReplaceAll(string(b), "\r\n", "\n")
+		if err := pkg.Set(remeta.FieldDescription, strings.TrimRight(desc, "\n")); err != nil {
 			return err
 		}
 	}
@@ -199,17 +249,6 @@ func applyEdits(cmd *cli.Command, pkg *remeta.Package) error {
 		}
 		if err := pkg.Unset(f); err != nil {
 			return err
-		}
-	}
-	if cmd.IsSet(flagEpoch) {
-		if e := cmd.String(flagEpoch); e == "none" || e == "" {
-			pkg.ClearEpoch()
-		} else {
-			n, err := strconv.ParseUint(e, 10, 32)
-			if err != nil {
-				return fmt.Errorf("--epoch: %w", err)
-			}
-			pkg.SetEpoch(uint32(n))
 		}
 	}
 	if cmd.IsSet(flagBuildTime) {
@@ -266,6 +305,10 @@ func applyEdits(cmd *cli.Command, pkg *remeta.Package) error {
 func makeSigner(cmd *cli.Command) (remeta.Signer, error) {
 	keyFile, gpgName := cmd.String(flagSignKey), cmd.String(flagGPGName)
 	switch {
+	case cmd.IsSet(flagPassFile) && keyFile == "":
+		return nil, errors.New("--sign-passphrase-file needs --sign-key")
+	case cmd.IsSet(flagGPGHomedir) && gpgName == "":
+		return nil, errors.New("--gpg-homedir needs --gpg-name")
 	case keyFile != "" && gpgName != "":
 		return nil, errors.New("--sign-key and --gpg-name are mutually exclusive")
 	case keyFile != "":
@@ -289,24 +332,51 @@ func makeSigner(cmd *cli.Command) (remeta.Signer, error) {
 	return nil, nil
 }
 
-func outputPath(cmd *cli.Command, input string, pkg *remeta.Package) (string, error) {
-	out, inPlace := cmd.String(flagOutput), cmd.Bool(flagInPlace)
+// outputTarget decides where and how the output is written.
+func outputTarget(cmd *cli.Command, input string, inInfo fs.FileInfo, pkg *remeta.Package) (target, error) {
+	out, inPlace, force := cmd.String(flagOutput), cmd.Bool(flagInPlace), cmd.Bool(flagForce)
+	t := target{uid: -1, gid: -1}
 	switch {
 	case inPlace && out != "":
-		return "", errors.New("-o and --in-place are mutually exclusive")
+		return t, errors.New("-o and --in-place are mutually exclusive")
 	case inPlace:
-		out = input
+		// Replace the file, not a symlink pointing to it.
+		resolved, err := filepath.EvalSymlinks(input)
+		if err != nil {
+			return t, err
+		}
+		out = resolved
 	case out == "":
-		out = filepath.Join(filepath.Dir(input), pkg.Filename())
+		name, err := pkg.SafeFilename()
+		if err == nil && (filepath.Base(name) != name || name == "." || name == "..") {
+			err = fmt.Errorf("%q is not a plain file name", name)
+		}
+		if err != nil {
+			return t, fmt.Errorf("cannot name the output after the package: %w; use -o", err)
+		}
+		out = filepath.Join(filepath.Dir(input), name)
 	}
 	same := sameFile(input, out)
 	if same && !inPlace {
-		return "", fmt.Errorf("output %s would overwrite the input; use -o or --in-place", out)
+		return t, fmt.Errorf("output %s would overwrite the input; use -o or --in-place", printable(out))
 	}
-	if !same && !cmd.Bool(flagForce) {
-		if _, err := os.Stat(out); err == nil {
-			return "", fmt.Errorf("%s exists; use -f to overwrite", out)
+	if !same && !force {
+		// Lstat: a symlink, even a dangling one, counts as existing.
+		if _, err := os.Lstat(out); err == nil {
+			return t, fmt.Errorf("%s exists; use -f to overwrite", printable(out))
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return t, err
 		}
 	}
-	return out, nil
+	t.path = out
+	t.replace = inPlace || force
+	if inPlace {
+		// Keep the file's permissions and, where allowed, its owner.
+		t.mode = inInfo.Mode().Perm()
+		t.uid, t.gid = fileOwner(inInfo)
+	} else {
+		// Never more permissive than the input, and respect the umask.
+		t.mode = inInfo.Mode().Perm() & 0o666 &^ umask()
+	}
+	return t, nil
 }

@@ -1,7 +1,9 @@
 package remeta
 
 import (
+	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -100,14 +102,45 @@ func (d Dependency) String() string {
 	return d.Name
 }
 
-// ParseDependency parses "name", "name OP version" (OP one of < <= = == >=
-// >). Spaces around OP are optional.
+// ParseDependency parses "name" or "name OP version" (OP one of < <= = ==
+// >= >). Spaces around OP are optional, but only an operator outside
+// parentheses counts: "font(:lang=en)" is a name. A string starting with
+// '(' is a rich (boolean) dependency such as "(foo if bar)"; it is checked
+// and stored whole, as rpmbuild does.
 func ParseDependency(s string) (Dependency, error) {
 	s = strings.TrimSpace(s)
-	i := strings.IndexAny(s, "<>=")
+	if s == "" {
+		return Dependency{}, errors.New("empty dependency")
+	}
+	if isRich(s) {
+		if err := parseRich(s); err != nil {
+			return Dependency{}, err
+		}
+		return Dependency{Name: s}, nil
+	}
+	i, depth := -1, 0
+scan:
+	for j, r := range s {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			if depth--; depth < 0 {
+				break scan
+			}
+		case '<', '>', '=':
+			if depth == 0 {
+				i = j
+				break scan
+			}
+		}
+	}
+	if depth < 0 || (i < 0 && depth != 0) {
+		return Dependency{}, fmt.Errorf("dependency %q has unbalanced parentheses", s)
+	}
 	if i < 0 {
-		if s == "" || strings.ContainsAny(s, " \t") {
-			return Dependency{}, fmt.Errorf("invalid dependency %q", s)
+		if err := validateDepName(s); err != nil {
+			return Dependency{}, fmt.Errorf("invalid dependency %q: %w", s, err)
 		}
 		return Dependency{Name: s}, nil
 	}
@@ -118,23 +151,18 @@ func ParseDependency(s string) (Dependency, error) {
 		return Dependency{}, fmt.Errorf("dependency %q: missing version", s)
 	}
 	opStr, ver := rest[:j], strings.TrimSpace(rest[j:])
-	var flags DepFlags
-	switch opStr {
-	case "<":
-		flags = SenseLess
-	case "<=", "=<":
-		flags = SenseLess | SenseEqual
-	case "=", "==":
-		flags = SenseEqual
-	case ">=", "=>":
-		flags = SenseGreater | SenseEqual
-	case ">":
-		flags = SenseGreater
-	default:
-		return Dependency{}, fmt.Errorf("dependency %q: unknown operator %q", s, opStr)
+	flags, err := parseOp(opStr)
+	if err != nil {
+		return Dependency{}, fmt.Errorf("dependency %q: %w", s, err)
 	}
-	if name == "" || strings.ContainsAny(name, " \t") || ver == "" || strings.ContainsAny(ver, " \t") {
-		return Dependency{}, fmt.Errorf("invalid dependency %q", s)
+	if ver == "" {
+		return Dependency{}, fmt.Errorf("dependency %q: missing version", s)
+	}
+	if err := validateDepName(name); err != nil {
+		return Dependency{}, fmt.Errorf("invalid dependency %q: %w", s, err)
+	}
+	if err := validateEVR(ver); err != nil {
+		return Dependency{}, fmt.Errorf("invalid dependency %q: %w", s, err)
 	}
 	return Dependency{Name: name, Flags: flags, Version: ver}, nil
 }
@@ -189,10 +217,21 @@ func (p *Package) SetDependencies(kind DepKind, deps []Dependency) error {
 	return nil
 }
 
-// AddDependency appends d unless an identical dependency already exists.
+// AddDependency appends d unless the package already has a dependency
+// with the same name, comparison and version (other flag bits, such as
+// those rpmbuild sets on generated dependencies, are ignored). d is
+// checked the way rpmbuild checks spec file dependencies.
 func (p *Package) AddDependency(kind DepKind, d Dependency) error {
+	if _, ok := depTagMap[kind]; !ok {
+		return fmt.Errorf("unknown dependency kind %d", kind)
+	}
+	if err := validateDependency(kind, d); err != nil {
+		return fmt.Errorf("%s: %w", kind, err)
+	}
 	deps := p.Dependencies(kind)
-	if slices.Contains(deps, d) {
+	if slices.ContainsFunc(deps, func(e Dependency) bool {
+		return e.Name == d.Name && e.Flags&SenseMask == d.Flags&SenseMask && e.Version == d.Version
+	}) {
 		return nil
 	}
 	return p.SetDependencies(kind, append(deps, d))
@@ -201,8 +240,9 @@ func (p *Package) AddDependency(kind DepKind, d Dependency) error {
 // IsAutomatic reports whether d looks like a dependency rpmbuild added by
 // itself rather than one written in the spec file: rpmlib() requirements,
 // scriptlet interpreters, dependency-generator output (sonames, rtld, file
-// interpreters, ...), config(name), and the package's own "name" and
-// "name(arch)" provides.
+// interpreters, ...), config(name), and the package's own "name = EVR" and
+// "name(isa) = EVR" provides, where isa is an rpm ISA marker such as
+// "x86-64" (so "name(plugin) = 1" written in a spec file is not automatic).
 func (p *Package) IsAutomatic(kind DepKind, d Dependency) bool {
 	if d.Flags&senseAutomatic != 0 || strings.HasPrefix(d.Name, "rpmlib(") {
 		return true
@@ -212,11 +252,39 @@ func (p *Package) IsAutomatic(kind DepKind, d Dependency) bool {
 		return true
 	}
 	if kind == Provides && d.Flags&SenseMask == SenseEqual {
-		if d.Name == name || (strings.HasPrefix(d.Name, name+"(") && strings.HasSuffix(d.Name, ")")) {
+		if d.Name == name {
+			return true
+		}
+		if isISAProvide(name, d.Name) && (sameEVR(d.Version, p.EVR()) || sameEVR(d.Version, p.origEVR)) {
 			return true
 		}
 	}
 	return false
+}
+
+// isaPattern matches the ISA markers rpmbuild puts in "name(isa)"
+// provides: %{_isa} is "(%{__isa_name}-%{__isa_bits})", e.g. "x86-64",
+// "aarch-64", "ppc-64", "x86-32", "armv7hl-32".
+var isaPattern = regexp.MustCompile(`^[a-z0-9_]+-(32|64)$`)
+
+// isISAProvide reports whether dep is name(isa).
+func isISAProvide(name, dep string) bool {
+	inner, ok := strings.CutPrefix(dep, name+"(")
+	if !ok {
+		return false
+	}
+	inner, ok = strings.CutSuffix(inner, ")")
+	return ok && isaPattern.MatchString(inner)
+}
+
+// sameEVR reports whether dependency version v is evr, allowing v to omit
+// evr's epoch.
+func sameEVR(v, evr string) bool {
+	if v == evr {
+		return true
+	}
+	_, vr, ok := strings.Cut(evr, ":")
+	return ok && v == vr
 }
 
 // ClearDependencies removes every dependency of the given kind except the

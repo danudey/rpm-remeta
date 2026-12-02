@@ -169,6 +169,14 @@ type WriteResult struct {
 	Signed bool
 	// Modified is true when the main header was changed.
 	Modified bool
+	// SignaturesReplaced is true when the package carried signatures by
+	// other keys that the new signature replaced. Signing an unmodified
+	// rpm v6 package adds to its signatures instead (a signature by the
+	// same key is replaced), so this is false then.
+	SignaturesReplaced bool
+	// SignatureAlgorithm names the public key algorithm of the new
+	// signature ("RSA", "EdDSA", "Ed25519", ...) when Signed is true.
+	SignatureAlgorithm string
 }
 
 // Write writes the package to w. ctx is passed to opts.Signer.
@@ -177,19 +185,31 @@ func (p *Package) Write(ctx context.Context, w io.Writer, opts WriteOptions) (*W
 
 	hdrBytes := p.origHeaderRaw
 	if res.Modified {
-		hdrBytes = p.Header.Bytes()
+		// Keep the rpmlib() requirements in step with what the edits
+		// introduced, as rpmbuild would.
+		if err := p.addRPMLibFeatures(); err != nil {
+			return nil, err
+		}
+		var err error
+		if hdrBytes, err = p.Header.Encode(); err != nil {
+			return nil, err
+		}
 	}
 
 	sigBytes, sigPad := p.origSigRaw, p.origSigPad
 	if res.Modified || opts.Signer != nil {
-		if err := p.rebuildSignature(ctx, hdrBytes, opts.Signer); err != nil {
+		replaced, algo, err := p.rebuildSignature(ctx, hdrBytes, res.Modified, opts.Signer)
+		if err != nil {
 			return nil, err
 		}
 		res.Signed = opts.Signer != nil
+		res.SignaturesReplaced, res.SignatureAlgorithm = replaced, algo
 		// Compare with the input, not p.Signature: a previous Write may
 		// already have stripped it.
 		res.SignatureRemoved = p.origSigned && !res.Signed
-		sigBytes = p.Signature.Bytes()
+		if sigBytes, err = p.Signature.Encode(); err != nil {
+			return nil, err
+		}
 		sigPad = make([]byte, padding(int64(len(sigBytes))))
 	}
 
@@ -223,17 +243,25 @@ func (p *Package) Write(ctx context.Context, w io.Writer, opts WriteOptions) (*W
 }
 
 // rebuildSignature refreshes digests and sizes in the signature header for
-// the new main header and either re-signs or drops OpenPGP signatures.
-func (p *Package) rebuildSignature(ctx context.Context, hdr []byte, signer Signer) error {
+// the new main header and either re-signs or drops OpenPGP signatures. When
+// an unmodified rpm v6 package is signed, the new signature is added to the
+// existing ones (replacing one by the same key); otherwise every existing
+// signature goes. It reports whether signatures by other keys were
+// replaced, and the new signature's algorithm.
+func (p *Package) rebuildSignature(ctx context.Context, hdr []byte, modified bool, signer Signer) (replaced bool, algo string, err error) {
 	sig := p.Signature
 	hadV6 := sig.Has(SigTagOpenPGP)
-	for _, t := range signatureTags {
-		sig.Delete(t)
+	prior := existingSignatures(sig)
+	addSig := signer != nil && !modified && p.FormatVersion() >= 6
+	if !addSig {
+		for _, t := range signatureTags {
+			sig.Delete(t)
+		}
 	}
 
 	payloadSize, err := p.src.Seek(0, io.SeekEnd)
 	if err != nil {
-		return err
+		return false, "", err
 	}
 	payloadSize -= p.payloadOffset
 	total := uint64(len(hdr)) + uint64(payloadSize)
@@ -267,38 +295,84 @@ func (p *Package) rebuildSignature(ctx context.Context, hdr []byte, signer Signe
 		h := md5.New()
 		h.Write(hdr)
 		if _, err := p.src.Seek(p.payloadOffset, io.SeekStart); err != nil {
-			return err
+			return false, "", err
 		}
 		if _, err := io.Copy(h, p.src); err != nil {
-			return fmt.Errorf("hashing payload: %w", err)
+			return false, "", fmt.Errorf("hashing payload: %w", err)
 		}
 		sig.SetBin(SigTagMD5, h.Sum(nil))
 	}
 
 	if signer == nil {
-		return nil
+		return false, "", nil
 	}
 	sigPkt, err := signer.Sign(ctx, hdr)
 	if err != nil {
-		return fmt.Errorf("signing header: %w", err)
+		return false, "", fmt.Errorf("signing header: %w", err)
 	}
-	rsa, err := isRSASignature(sigPkt)
+	info, err := parseSignature(sigPkt)
 	if err != nil {
-		return err
+		return false, "", fmt.Errorf("signer returned an invalid OpenPGP signature: %w", err)
+	}
+	b64 := base64.StdEncoding.EncodeToString(sigPkt)
+
+	if addSig {
+		// The header is unchanged, so existing signatures stay valid:
+		// add ours, dropping an older one by the same key.
+		var keep []string
+		for _, s := range sig.Get(SigTagOpenPGP).Strings() {
+			if raw, err := base64.StdEncoding.DecodeString(s); err == nil {
+				if old, err := parseSignature(raw); err == nil && old.sameKey(info) {
+					continue
+				}
+			}
+			keep = append(keep, s)
+		}
+		_ = sig.SetStrings(SigTagOpenPGP, TypeStringArray, append(keep, b64)...)
+		return false, info.algo, nil
+	}
+
+	for _, old := range prior {
+		if oi, err := parseSignature(old); err != nil || !oi.sameKey(info) {
+			replaced = true
+		}
 	}
 	// rpm v6 packages store base64 signatures in the OPENPGP tag; v4
 	// packages use the RSA/DSA tags (DSA for every non-RSA algorithm).
 	if p.FormatVersion() >= 6 || hadV6 {
-		_ = sig.SetStrings(SigTagOpenPGP, TypeStringArray, base64.StdEncoding.EncodeToString(sigPkt))
+		_ = sig.SetStrings(SigTagOpenPGP, TypeStringArray, b64)
 	}
 	if p.FormatVersion() < 6 {
-		if rsa {
+		if info.rsa {
 			sig.SetBin(SigTagRSA, sigPkt)
 		} else {
 			sig.SetBin(SigTagDSA, sigPkt)
 		}
 	}
-	return nil
+	return replaced, info.algo, nil
+}
+
+// existingSignatures returns the OpenPGP signature packets in a signature
+// header.
+func existingSignatures(sig *Header) [][]byte {
+	var out [][]byte
+	for _, t := range signatureTags {
+		e := sig.Get(t)
+		switch {
+		case e == nil:
+		case t == SigTagOpenPGP:
+			for _, s := range e.Strings() {
+				raw, err := base64.StdEncoding.DecodeString(s)
+				if err != nil {
+					raw = []byte(s) // unparseable: counts as another key
+				}
+				out = append(out, raw)
+			}
+		default:
+			out = append(out, e.Data)
+		}
+	}
+	return out
 }
 
 // FormatVersion returns the RPM package format version (4 or 6).

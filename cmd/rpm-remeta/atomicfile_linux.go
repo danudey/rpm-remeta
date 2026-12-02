@@ -28,9 +28,11 @@ func createUnnamed(path string) (*pendingFile, error) {
 	}
 	f := os.NewFile(uintptr(fd), filepath.Join(dir, "(O_TMPFILE)"))
 	return &pendingFile{
-		File:    f,
-		path:    path,
-		place:   func(dst string) error { return linkIntoPlace(func(n string) error { return linkFD(fd, n) }, dst) },
+		File: f,
+		path: path,
+		place: func(dst string, replace bool) error {
+			return linkIntoPlace(func(n string) error { return linkFD(fd, n) }, dst, replace)
+		},
 		discard: func() { f.Close() }, // the kernel frees the unlinked inode
 	}, nil
 }
@@ -45,6 +47,19 @@ func linkFD(fd int, dst string) error {
 	}
 	if err != nil {
 		return &fs.PathError{Op: "link", Path: dst, Err: err}
+	}
+	return nil
+}
+
+// renameNoReplace renames oldpath to newpath, failing if newpath exists.
+func renameNoReplace(oldpath, newpath string) error {
+	err := unix.Renameat2(unix.AT_FDCWD, oldpath, unix.AT_FDCWD, newpath, unix.RENAME_NOREPLACE)
+	if errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOSYS) {
+		// Filesystem or kernel without RENAME_NOREPLACE.
+		return linkRename(oldpath, newpath)
+	}
+	if err != nil {
+		return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: err}
 	}
 	return nil
 }

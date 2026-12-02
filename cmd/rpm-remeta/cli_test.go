@@ -290,9 +290,14 @@ func TestCLIEveryField(t *testing.T) {
 				t.Errorf("rpm -qp:\n got %q\nwant %q", got, want)
 			}
 			if fx.Format == 6 {
-				if got := rpmtest.Query(t, out, "%{SOURCENEVR}"); got != "nm-2.0~beta-4" {
+				if got := rpmtest.Query(t, out, "%{SOURCENEVR}"); got != "nm-11:2.0~beta-4" {
 					t.Errorf("SOURCENEVR = %q", got)
 				}
+			}
+			// The '~' in the new version needs rpmlib(TildeInVersions), as
+			// rpmbuild would have recorded.
+			if req := rpmtest.Deps(t, out, "requires"); !slices.Contains(req, "rpmlib(TildeInVersions) <= 4.10.0-1") {
+				t.Errorf("requires lacks rpmlib(TildeInVersions): %q", req)
 			}
 			// Self-provides follow the new identity.
 			prov := rpmtest.Deps(t, out, "provides")
@@ -329,6 +334,8 @@ func TestCLIUnsetAndEpoch(t *testing.T) {
 	fails(t, dir, "--epoch", "-o", "c.rpm", "--epoch", "abc", in)
 	fails(t, dir, "--epoch", "-o", "c.rpm", "--epoch", "-1", in)
 	fails(t, dir, "--epoch", "-o", "c.rpm", "--epoch", "4294967296", in)
+	fails(t, dir, "at most 2147483647", "-o", "c.rpm", "--epoch", "2147483648", in)
+	fails(t, dir, "at most 2147483647", "-o", "c.rpm", "--epoch", "4294967295", in)
 	fails(t, dir, "--buildtime", "-o", "c.rpm", "--buildtime", "yesterday", in)
 	fails(t, dir, "out of range", "-o", "c.rpm", "--buildtime", "-5", in)
 	fails(t, dir, "no such file", "-o", "c.rpm", "--description-file", "missing.txt", in)
@@ -435,9 +442,22 @@ func TestCLISignKey(t *testing.T) {
 				if s := c.Signatures(); len(s) != 1 || !strings.Contains(s[0], alg) {
 					t.Errorf("signatures = %q", s)
 				}
-				// Sign only, no edit.
-				ok(t, dir, "-o", "signed.rpm", "--sign-key", rpmtest.Key(key+".sec.asc"), in)
-				kr.MustVerify(t, filepath.Join(dir, "signed.rpm"), 1)
+				// Sign only, no edit: v6 packages keep a signature by
+				// another key, v4 ones lose it with a warning.
+				r = ok(t, dir, "-o", "signed.rpm", "--sign-key", rpmtest.Key(key+".sec.asc"), in)
+				otherKey := fx.Signed() && fx.Signer != key
+				wantSigs := 1
+				if otherKey && fx.Format == 6 {
+					wantSigs = 2
+				}
+				kr.MustVerify(t, filepath.Join(dir, "signed.rpm"), wantSigs)
+				if warned := strings.Contains(r.stderr, "replaced"); warned != (otherKey && fx.Format == 4) {
+					t.Errorf("replaced warning = %v; stderr %q", warned, r.stderr)
+				}
+				// rpm < 4.16 can't verify EdDSA: say so for v4 packages.
+				if warned := strings.Contains(r.stderr, "rpm < 4.16"); warned != (key == "ed25519" && fx.Format == 4) {
+					t.Errorf("EdDSA warning = %v; stderr %q", warned, r.stderr)
+				}
 			})
 		}
 	}
@@ -504,7 +524,12 @@ func TestCLIGPGName(t *testing.T) {
 		if r.code != 0 {
 			t.Fatalf("%s: GNUPGHOME: %s", fx.Name, r.stderr)
 		}
-		kr.MustVerify(t, filepath.Join(dir, "out2.rpm"), 1)
+		// Sign only: an rpm v6 package keeps its existing ed25519 signature.
+		want := 1
+		if fx.Format == 6 && fx.Signer == "ed25519" {
+			want = 2
+		}
+		kr.MustVerify(t, filepath.Join(dir, "out2.rpm"), want)
 		fails(t, dir, "gpg", "-o", "out3.rpm", "--release", "4", "--gpg-name", "nobody@example.invalid", "--gpg-homedir", home, in)
 	}
 }
@@ -524,6 +549,9 @@ func TestCLIErrors(t *testing.T) {
 		{"flag provided but not defined", []string{"--bogus", in}},
 		{"run with -h", []string{"--bogus", in}},
 		{"whitespace", []string{"--name", "a b", in}},
+		{"needs --sign-key", []string{"--release", "2", "--sign-passphrase-file", "x", in}},
+		{"needs --gpg-name", []string{"--release", "2", "--gpg-homedir", "/tmp", in}},
+		{"needs --gpg-name", []string{"--release", "2", "--sign-key", rpmtest.Key("rsa.sec.asc"), "--gpg-homedir", "/tmp", in}},
 		{"must not contain '-'", []string{"--version", "1-2", in}},
 		{"must not be empty", []string{"--release", "", in}},
 		{"mutually exclusive", []string{"--sign-key", rpmtest.Key("rsa.sec.asc"), "--gpg-name", "x", in}},

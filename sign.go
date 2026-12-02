@@ -118,22 +118,52 @@ func (g *GPGSigner) Sign(ctx context.Context, data []byte) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// isRSASignature parses an OpenPGP signature packet and reports whether it
-// was made with an RSA key (rpm stores RSA and non-RSA signatures under
-// different tags).
-func isRSASignature(sig []byte) (bool, error) {
+// sigInfo describes an OpenPGP signature packet.
+type sigInfo struct {
+	rsa   bool   // made with an RSA key (rpm v4 stores those under another tag)
+	algo  string // public key algorithm, e.g. "RSA" or "EdDSA"
+	fpr   []byte // issuer fingerprint, if the packet has one
+	keyID uint64 // issuer key ID, if hasID
+	hasID bool
+}
+
+// sameKey reports whether two signatures were made by the same key.
+func (s sigInfo) sameKey(o sigInfo) bool {
+	if len(s.fpr) > 0 && len(o.fpr) > 0 {
+		return bytes.Equal(s.fpr, o.fpr)
+	}
+	return s.hasID && o.hasID && s.keyID == o.keyID
+}
+
+// parseSignature parses a binary OpenPGP signature packet.
+func parseSignature(sig []byte) (sigInfo, error) {
 	p, err := packet.Read(bytes.NewReader(sig))
 	if err != nil {
-		return false, fmt.Errorf("signer returned an invalid OpenPGP signature: %w", err)
+		return sigInfo{}, err
 	}
 	s, ok := p.(*packet.Signature)
 	if !ok {
-		return false, fmt.Errorf("signer returned %T, not an OpenPGP signature", p)
+		return sigInfo{}, fmt.Errorf("got %T, not an OpenPGP signature", p)
+	}
+	info := sigInfo{fpr: s.IssuerFingerprint}
+	if s.IssuerKeyId != nil {
+		info.keyID, info.hasID = *s.IssuerKeyId, true
 	}
 	switch s.PubKeyAlgo {
 	case packet.PubKeyAlgoRSA, packet.PubKeyAlgoRSASignOnly:
-		return true, nil
+		info.rsa, info.algo = true, "RSA"
+	case packet.PubKeyAlgoDSA:
+		info.algo = "DSA"
+	case packet.PubKeyAlgoECDSA:
+		info.algo = "ECDSA"
+	case packet.PubKeyAlgoEdDSA:
+		info.algo = "EdDSA"
+	case packet.PubKeyAlgoEd25519:
+		info.algo = "Ed25519"
+	case packet.PubKeyAlgoEd448:
+		info.algo = "Ed448"
 	default:
-		return false, nil
+		info.algo = fmt.Sprintf("algorithm %d", s.PubKeyAlgo)
 	}
+	return info, nil
 }

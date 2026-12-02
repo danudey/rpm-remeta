@@ -200,7 +200,15 @@ func TestResignOnly(t *testing.T) {
 		t.Run(fx.Name, func(t *testing.T) {
 			p, in := openFixture(t, fx)
 			out, res := writePkg(t, p, WriteOptions{Signer: fileSigner(t, "ed25519")})
-			if res.Modified || !res.Signed || res.SignatureRemoved {
+			// v6 keeps signatures by other keys; v4 has room for one only.
+			wantSigs, wantReplaced := 1, false
+			switch fx.Name {
+			case "v6-rsa":
+				wantSigs = 2
+			case "v4-rsa":
+				wantReplaced = true
+			}
+			if res.Modified || !res.Signed || res.SignatureRemoved || res.SignaturesReplaced != wantReplaced || res.SignatureAlgorithm != "EdDSA" {
 				t.Errorf("result = %+v", res)
 			}
 			q, err := Read(bytes.NewReader(out))
@@ -208,7 +216,14 @@ func TestResignOnly(t *testing.T) {
 			if !bytes.Equal(q.origHeaderRaw, p.origHeaderRaw) || !bytes.Equal(in[:leadSize], out[:leadSize]) {
 				t.Error("header or lead changed")
 			}
-			rpmtest.TestKeyring(t).MustVerify(t, saveRPM(t, out), 1)
+			rpmtest.TestKeyring(t).MustVerify(t, saveRPM(t, out), wantSigs)
+
+			// Signing again with a key that already signed replaces
+			// that signature rather than adding a duplicate.
+			_, res = writePkg(t, q, WriteOptions{Signer: fileSigner(t, "ed25519")})
+			if res.SignaturesReplaced {
+				t.Errorf("re-signing with the same key: %+v", res)
+			}
 		})
 	}
 }
