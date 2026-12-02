@@ -47,6 +47,12 @@ func newHeader(region Tag) *Header {
 // expected for this header (HEADERSIGNATURES or HEADERIMMUTABLE). It returns
 // the header and the number of bytes consumed.
 func readHeader(r io.Reader, regionTag Tag) (*Header, int64, error) {
+	return readHeaderOpts(r, regionTag, false)
+}
+
+// readHeaderOpts is readHeader; allowNoRegion also accepts a legacy header
+// that has no region tag at all.
+func readHeaderOpts(r io.Reader, regionTag Tag, allowNoRegion bool) (*Header, int64, error) {
 	pre := make([]byte, 16)
 	if _, err := io.ReadFull(r, pre); err != nil {
 		return nil, 0, fmt.Errorf("reading header preamble: %w", err)
@@ -74,33 +80,101 @@ func readHeader(r io.Reader, regionTag Tag) (*Header, int64, error) {
 	}
 
 	h := newHeader(regionTag)
-	for i := range il {
+	first, dataEnd, err := checkRegion(index, data, il, regionTag, allowNoRegion)
+	if err != nil {
+		return nil, 0, err
+	}
+	// Mirror rpm's hdrblobVerifyInfo: every entry's data must start at or
+	// after the end of the previous one (so entries cannot share bytes and
+	// the decoded total is bounded by dl), be naturally aligned, and end
+	// before the region trailer. Tags must be strictly ascending, which also
+	// rules out duplicates.
+	var end int64
+	var prev Tag
+	for i := first; i < il; i++ {
 		e := index[i*entrySize : (i+1)*entrySize]
 		tag := Tag(binary.BigEndian.Uint32(e[0:4]))
 		typ := TagType(binary.BigEndian.Uint32(e[4:8]))
 		off := int32(binary.BigEndian.Uint32(e[8:12]))
 		cnt := binary.BigEndian.Uint32(e[12:16])
 
-		if i == 0 && isRegionTag(tag) {
-			if typ != TypeBin || cnt != regionCount {
-				return nil, 0, fmt.Errorf("malformed region tag %d", tag)
-			}
-			// Some ancient packages carry HEADERIMAGE here; accept and
-			// normalise to the region we expect.
-			continue
+		switch {
+		case isRegionTag(tag):
+			return nil, 0, fmt.Errorf("region tag %d at index %d", tag, i)
+		case tag < TagHeaderI18NTable:
+			return nil, 0, fmt.Errorf("reserved tag %d at index %d", tag, i)
+		case i > first && tag == prev:
+			return nil, 0, fmt.Errorf("duplicate tag %d", tag)
+		case i > first && tag < prev:
+			return nil, 0, fmt.Errorf("index not sorted: tag %d after %d", tag, prev)
 		}
-		if off < 0 || uint32(off) > dl {
+		prev = tag
+		if off < 0 || int64(off) > dataEnd {
 			return nil, 0, fmt.Errorf("tag %d: data offset %d out of range", tag, off)
 		}
-		n, err := dataLength(typ, cnt, data[off:])
+		if int64(off) < end {
+			return nil, 0, fmt.Errorf("tag %d: data at offset %d overlaps the previous entry", tag, off)
+		}
+		if a := typ.size(); a > 1 && int(off)%a != 0 {
+			return nil, 0, fmt.Errorf("tag %d: type %d data at misaligned offset %d", tag, typ, off)
+		}
+		n, err := dataLength(typ, cnt, data[off:dataEnd])
 		if err != nil {
 			return nil, 0, fmt.Errorf("tag %d: %w", tag, err)
 		}
+		end = int64(off) + int64(n)
 		buf := make([]byte, n)
-		copy(buf, data[off:int(off)+n])
+		copy(buf, data[off:end])
 		h.entries[tag] = &Entry{Tag: tag, Type: typ, Count: cnt, Data: buf}
 	}
 	return h, int64(16 + len(index) + len(data)), nil
+}
+
+// checkRegion validates the region tag that must open the index, and its
+// trailer, the way rpm does for package files (hdrblobVerifyRegion with
+// exact_size): index 0 is regionTag (BIN, count 16) pointing at the last 16
+// bytes of the data area, and the trailer there repeats the tag with offset
+// -(il*16), i.e. the region covers the whole header. It returns the index of
+// the first ordinary entry and the end of the area entry data may occupy.
+//
+// A header whose first entry is not a region tag at all is a legacy
+// region-less header; it is accepted only when allowNoRegion is set.
+func checkRegion(index, data []byte, il uint32, regionTag Tag, allowNoRegion bool) (uint32, int64, error) {
+	dl := int64(len(data))
+	tag := Tag(binary.BigEndian.Uint32(index[0:4]))
+	typ := TagType(binary.BigEndian.Uint32(index[4:8]))
+	off := int64(int32(binary.BigEndian.Uint32(index[8:12])))
+	cnt := binary.BigEndian.Uint32(index[12:16])
+
+	if tag != regionTag {
+		if !isRegionTag(tag) && allowNoRegion {
+			return 0, dl, nil
+		}
+		return 0, 0, fmt.Errorf("missing region tag %d: index starts with tag %d", regionTag, tag)
+	}
+	if typ != TypeBin || cnt != regionCount {
+		return 0, 0, fmt.Errorf("malformed region tag %d: type %d count %d", tag, typ, cnt)
+	}
+	if dl < regionCount || off != dl-regionCount {
+		return 0, 0, fmt.Errorf("region tag %d: trailer offset %d, want %d", tag, off, dl-regionCount)
+	}
+	tr := data[off:]
+	ttag := Tag(binary.BigEndian.Uint32(tr[0:4]))
+	ttyp := TagType(binary.BigEndian.Uint32(tr[4:8]))
+	toff := int64(int32(binary.BigEndian.Uint32(tr[8:12])))
+	tcnt := binary.BigEndian.Uint32(tr[12:16])
+	// rpm tolerates HEADERIMAGE in the signature region trailer of some
+	// old packages.
+	if regionTag == tagHeaderSignatures && ttag == tagHeaderImage {
+		ttag = tagHeaderSignatures
+	}
+	if ttag != regionTag || ttyp != TypeBin || tcnt != regionCount {
+		return 0, 0, fmt.Errorf("malformed region trailer: tag %d type %d count %d", ttag, ttyp, tcnt)
+	}
+	if want := -int64(il) * entrySize; toff != want {
+		return 0, 0, fmt.Errorf("region trailer offset %d, want %d (region must cover all %d entries)", toff, want, il)
+	}
+	return 1, dl - regionCount, nil
 }
 
 // readN reads exactly n bytes, growing the buffer only as data arrives.
@@ -182,7 +256,9 @@ func (e *Entry) Strings() []string {
 		return nil
 	}
 	parts := bytes.Split(e.Data, []byte{0})
-	out := make([]string, 0, e.Count)
+	// Count is not trusted to match Data (an Entry can be built by hand):
+	// never allocate for more values than Data can hold.
+	out := make([]string, 0, min(int(e.Count), len(parts)))
 	for i := 0; i < int(e.Count) && i < len(parts); i++ {
 		out = append(out, string(parts[i]))
 	}
@@ -200,7 +276,9 @@ func (e *Entry) Ints() []int64 {
 	default:
 		return nil
 	}
-	out := make([]int64, e.Count)
+	// Count is not trusted to match Data (an Entry can be built by hand):
+	// decode at most as many values as Data holds.
+	out := make([]int64, min(uint64(e.Count), uint64(len(e.Data)/sz)))
 	for i := range out {
 		b := e.Data[i*sz : (i+1)*sz]
 		switch sz {

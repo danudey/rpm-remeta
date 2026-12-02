@@ -70,11 +70,19 @@ func (p *Package) Set(f Field, value string) error {
 	}
 	// Translatable strings carry one value per locale in the I18N table.
 	// Replace every locale with the new value.
+	// The count comes from the I18N table, never from the existing entry
+	// alone: its type and count are whatever the input (or a direct header
+	// edit) made them. A shorter existing entry keeps its length, so locales
+	// without a translation still fall back to the first value.
 	n := 1
-	if e := p.Header.Get(f.Tag); e != nil {
-		n = int(e.Count)
-	} else if t := p.Header.Get(TagHeaderI18NTable); t != nil {
+	if t := p.Header.Get(TagHeaderI18NTable); t != nil && t.Type == TypeStringArray {
 		n = int(t.Count)
+	}
+	if e := p.Header.Get(f.Tag); e != nil && e.Type == TypeI18NString && int(e.Count) < n {
+		n = int(e.Count)
+	}
+	if n > maxI18NLocales {
+		return fmt.Errorf("%s: I18N table has %d locales (max %d)", f.Name, n, maxI18NLocales)
 	}
 	vals := make([]string, n)
 	for i := range vals {

@@ -367,7 +367,8 @@ func TestLargePackageSize(t *testing.T) {
 	must(t, err)
 
 	big := &zeroPayload{head: src.Bytes(), size: int64(src.Len()) + 1<<32}
-	q, err := Read(big)
+	// The zero padding breaks SIZE, MD5 and the payload digest on purpose.
+	q, err := ReadWithOptions(big, ReadOptions{SkipPayloadVerification: true})
 	must(t, err)
 	if !q.Signature.Has(SigTagSize) {
 		t.Fatal("test package lacks SIZE")

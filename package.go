@@ -48,7 +48,17 @@ type Package struct {
 // Read parses the lead, signature header and main header of the RPM in r.
 // r must remain open and unmodified until the Package has been written,
 // because the payload is streamed from it.
+//
+// Before returning, Read checks the package's integrity: the header
+// structures are well formed (as rpm requires), every header digest in the
+// signature header matches the main header, and the payload matches the
+// sizes and digests that describe it (which reads the whole payload). Use
+// ReadWithOptions to relax these checks.
 func Read(r io.ReadSeeker) (*Package, error) {
+	return readPackage(r, ReadOptions{})
+}
+
+func readPackage(r io.ReadSeeker, opts ReadOptions) (*Package, error) {
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
@@ -63,15 +73,18 @@ func Read(r io.ReadSeeker) (*Package, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading lead: %w", err)
 	}
-	if lead[4] < 3 {
+	if lead[4] != 3 && lead[4] != 4 {
 		return nil, fmt.Errorf("unsupported RPM lead version %d", lead[4])
+	}
+	if t := binary.BigEndian.Uint16(lead[6:8]); t > 1 {
+		return nil, fmt.Errorf("unsupported RPM lead type %d", t)
 	}
 	if binary.BigEndian.Uint16(lead[78:80]) != 5 {
 		return nil, errors.New("unsupported RPM signature type")
 	}
 
 	var sigRaw bytes.Buffer
-	sig, sigLen, err := readHeader(io.TeeReader(r, &sigRaw), tagHeaderSignatures)
+	sig, sigLen, err := readHeaderOpts(io.TeeReader(r, &sigRaw), tagHeaderSignatures, opts.AllowNoRegion)
 	if err != nil {
 		return nil, fmt.Errorf("signature header: %w", err)
 	}
@@ -81,7 +94,7 @@ func Read(r io.ReadSeeker) (*Package, error) {
 	}
 
 	var hdrRaw bytes.Buffer
-	hdr, hdrLen, err := readHeader(io.TeeReader(r, &hdrRaw), tagHeaderImmutable)
+	hdr, hdrLen, err := readHeaderOpts(io.TeeReader(r, &hdrRaw), tagHeaderImmutable, opts.AllowNoRegion)
 	if err != nil {
 		return nil, fmt.Errorf("main header: %w", err)
 	}
@@ -101,6 +114,9 @@ func Read(r io.ReadSeeker) (*Package, error) {
 		origSigPad:    sigPad,
 		origHeaderRaw: hdrRaw.Bytes(),
 		origEntries:   cloneEntries(hdr.entries),
+	}
+	if err := p.verify(opts); err != nil {
+		return nil, err
 	}
 	p.origName = p.Name()
 	p.origEVR = p.EVR()
@@ -295,14 +311,5 @@ func (p *Package) FormatVersion() int {
 
 // OpenFile opens and parses the RPM at path. Call Close when done.
 func OpenFile(path string) (*Package, *os.File, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, nil, err
-	}
-	p, err := Read(f)
-	if err != nil {
-		f.Close()
-		return nil, nil, fmt.Errorf("%s: %w", path, err)
-	}
-	return p, f, nil
+	return OpenFileWithOptions(path, ReadOptions{})
 }

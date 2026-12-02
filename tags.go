@@ -116,3 +116,15 @@ const (
 	TagRPMFormat         Tag = 5114 // rpm v6: package format version
 	TagSourceNEVR        Tag = 5120 // rpm v6: NEVR of the source package
 )
+
+// Main header tags describing the (compressed) payload as stored in the
+// file. Read checks them against the payload before anything is edited.
+// The *ALT variants (5097 and others) describe the uncompressed payload and
+// are not checked: that would mean decompressing it.
+const (
+	tagPayloadDigest     Tag = 5092 // hex digest(s) of the payload; PAYLOADSHA256 in rpm 6
+	tagPayloadDigestAlgo Tag = 5093 // PGPHASHALGO_* of tagPayloadDigest; SHA256 when absent
+	tagPayloadSize       Tag = 5112 // rpm v6: payload size in bytes
+	tagPayloadSHA512     Tag = 5121 // rpm v6
+	tagPayloadSHA3_256   Tag = 5123 // rpm v6
+)
