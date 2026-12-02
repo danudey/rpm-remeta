@@ -5,11 +5,14 @@ FUZZTIME ?= 60s
 
 .PHONY: test test-short race fuzz cover fixtures
 
+build:
+	go build ./cmd/rpm-remeta/
+
 test:
-	RPM_REMETA_REQUIRE_TOOLS=1 go test -count=1 ./...
+	RPM_REMETA_REQUIRE_TOOLS=1 go test ./...
 
 race: # -short: the 4 GiB size test takes minutes under -race
-	RPM_REMETA_REQUIRE_TOOLS=1 go test -race -short -count=1 ./...
+	RPM_REMETA_REQUIRE_TOOLS=1 go test -race -short ./...
 
 test-short: # no rpm tools needed beyond what is installed; skips the 4 GiB test
 	go test -short ./...
