@@ -196,7 +196,12 @@ func TestIsAutomaticRules(t *testing.T) {
 		{Requires, Dependency{Name: "remeta-fixture", Flags: SenseEqual, Version: "1"}, false}, // only Provides
 		{Provides, Dependency{Name: "remeta-fixture(", Flags: SenseEqual, Version: "1"}, false},
 		{Provides, Dependency{Name: "remeta-fixture-devel", Flags: SenseEqual, Version: "1"}, false},
-		{Provides, Dependency{Name: "remeta-fixture(aarch-64)", Flags: SenseEqual, Version: "1"}, true},
+		{Provides, Dependency{Name: "remeta-fixture(aarch-64)", Flags: SenseEqual, Version: "2:1.4.2-3.fx"}, true},
+		{Provides, Dependency{Name: "remeta-fixture(aarch-64)", Flags: SenseEqual, Version: "1.4.2-3.fx"}, true},
+		// name(...) is only automatic for an ISA marker and the own EVR.
+		{Provides, Dependency{Name: "remeta-fixture(aarch-64)", Flags: SenseEqual, Version: "1"}, false},
+		{Provides, Dependency{Name: "remeta-fixture(module::Foo)", Flags: SenseEqual, Version: "2:1.4.2-3.fx"}, false},
+		{Provides, Dependency{Name: "remeta-fixture(plugin)", Flags: SenseEqual, Version: "2:1.4.2-3.fx"}, false},
 	} {
 		if got := p.IsAutomatic(tc.kind, tc.d); got != tc.want {
 			t.Errorf("IsAutomatic(%s, %+v) = %v", tc.kind, tc.d, got)

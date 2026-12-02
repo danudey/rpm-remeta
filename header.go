@@ -286,20 +286,54 @@ func (h *Header) SetBin(tag Tag, data []byte) {
 }
 
 // Bytes serializes the header, including the 8-byte magic, with a single
-// region covering every entry (as rpmbuild produces).
+// region covering every entry (as rpmbuild produces). It does not check
+// rpm's size limits; Encode does, and Package.Write uses it.
 func (h *Header) Bytes() []byte {
+	b, _ := h.encode(false)
+	return b
+}
+
+// Signature headers have tighter limits than the main header (rpm's
+// hdrblobRead).
+const (
+	maxSigIndexEntries = 32
+	maxSigDataLength   = 64 << 20
+)
+
+// Encode is Bytes, but returns an error instead of a header rpm (and
+// Read) would refuse: too many entries, too much data, or an entry with
+// no values.
+func (h *Header) Encode() ([]byte, error) { return h.encode(true) }
+
+func (h *Header) encode(check bool) ([]byte, error) {
 	tags := h.Tags()
 	il := len(tags) + 1 // +1 for the region tag
+
+	maxIL, maxDL := maxIndexEntries, maxDataLength
+	what := "header"
+	if h.regionTag == tagHeaderSignatures {
+		maxIL, maxDL = maxSigIndexEntries, maxSigDataLength
+		what = "signature header"
+	}
+	if check && il > maxIL {
+		return nil, fmt.Errorf("%s would have %d entries; rpm allows at most %d", what, il, maxIL)
+	}
 
 	var data bytes.Buffer
 	index := make([]byte, il*entrySize)
 	for i, t := range tags {
 		e := h.entries[t]
+		if check && (e.Count == 0 || e.Count > maxDataLength) {
+			return nil, fmt.Errorf("%s: tag %d has invalid count %d", what, t, e.Count)
+		}
 		// Pad to the natural alignment of the type.
 		if a := e.Type.size(); a > 1 {
 			for data.Len()%a != 0 {
 				data.WriteByte(0)
 			}
+		}
+		if check && data.Len()+len(e.Data)+entrySize > maxDL {
+			return nil, fmt.Errorf("%s would exceed rpm's %d byte data limit (tag %d is %d bytes)", what, maxDL, t, len(e.Data))
 		}
 		putEntry(index[(i+1)*entrySize:], e.Tag, e.Type, int32(data.Len()), e.Count)
 		data.Write(e.Data)
@@ -318,7 +352,7 @@ func (h *Header) Bytes() []byte {
 	out = binary.BigEndian.AppendUint32(out, uint32(data.Len()))
 	out = append(out, index...)
 	out = append(out, data.Bytes()...)
-	return out
+	return out, nil
 }
 
 func putEntry(b []byte, tag Tag, typ TagType, off int32, count uint32) {

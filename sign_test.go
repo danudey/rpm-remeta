@@ -52,8 +52,8 @@ func TestLoadOpenPGPSigner(t *testing.T) {
 			sig, err := s.Sign(t.Context(), data)
 			must(t, err)
 			checkSig(t, publicKeys(t), data, sig)
-			if rsa, err := isRSASignature(sig); err != nil || rsa != tc.rsa {
-				t.Errorf("isRSASignature = %v, %v", rsa, err)
+			if info, err := parseSignature(sig); err != nil || info.rsa != tc.rsa || len(info.fpr) == 0 {
+				t.Errorf("parseSignature = %+v, %v", info, err)
 			}
 
 			// The same key in binary form.
@@ -104,8 +104,8 @@ func TestLoadOpenPGPSignerRejects(t *testing.T) {
 	}
 }
 
-func TestIsRSASignatureRejectsNonSignatures(t *testing.T) {
-	if _, err := isRSASignature([]byte("junk")); err == nil {
+func TestParseSignatureRejectsNonSignatures(t *testing.T) {
+	if _, err := parseSignature([]byte("junk")); err == nil {
 		t.Error("junk accepted")
 	}
 	// A valid packet that isn't a signature (a public key).
@@ -114,7 +114,7 @@ func TestIsRSASignatureRejectsNonSignatures(t *testing.T) {
 	var b bytes.Buffer
 	_, err = b.ReadFrom(blk.Body)
 	must(t, err)
-	if _, err := isRSASignature(b.Bytes()); err == nil {
+	if _, err := parseSignature(b.Bytes()); err == nil {
 		t.Error("public key packet accepted as signature")
 	}
 }

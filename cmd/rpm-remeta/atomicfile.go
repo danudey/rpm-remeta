@@ -16,9 +16,9 @@ import (
 type pendingFile struct {
 	*os.File
 	path string // final destination
-	// place atomically moves the fully written file to path, replacing
-	// whatever is there.
-	place func(path string) error
+	// place atomically moves the fully written file to path. It replaces
+	// whatever is there only if replace is set, and fails otherwise.
+	place func(path string, replace bool) error
 	// discard cleans up after a failed write.
 	discard func()
 }
@@ -36,29 +36,45 @@ func createPending(path string) (*pendingFile, error) {
 		return nil, err
 	}
 	return &pendingFile{
-		File:    f,
-		path:    path,
-		place:   func(dst string) error { return os.Rename(f.Name(), dst) },
+		File: f,
+		path: path,
+		place: func(dst string, replace bool) error {
+			if replace {
+				return os.Rename(f.Name(), dst)
+			}
+			return renameNoReplace(f.Name(), dst)
+		},
 		discard: func() { f.Close(); os.Remove(f.Name()) },
 	}, nil
 }
 
 func tempPattern(path string) string { return "." + filepath.Base(path) + ".*.tmp" }
 
-// commit flushes the file to disk and moves it into place, keeping the
-// permissions of a file it replaces (0644 for a new file).
-func (p *pendingFile) commit() error {
-	mode := fs.FileMode(0o644)
-	if st, err := os.Stat(p.path); err == nil && st.Mode().IsRegular() {
-		mode = st.Mode().Perm()
+// target describes the output file.
+type target struct {
+	path    string
+	mode    fs.FileMode // permissions of the new file
+	replace bool        // whether an existing file at path may be replaced
+	// uid and gid, unless -1, are the owner to give the new file. Failing
+	// for lack of permission is not an error.
+	uid, gid int
+}
+
+// commit flushes the file to disk and moves it into place with the
+// given permissions and owner.
+func (p *pendingFile) commit(t target) error {
+	if t.uid >= 0 || t.gid >= 0 {
+		if err := p.Chown(t.uid, t.gid); err != nil && !errors.Is(err, fs.ErrPermission) && !errors.Is(err, errors.ErrUnsupported) {
+			return err
+		}
 	}
-	if err := p.Chmod(mode); err != nil {
+	if err := p.Chmod(t.mode); err != nil {
 		return err
 	}
 	if err := p.Sync(); err != nil {
 		return err
 	}
-	if err := p.place(p.path); err != nil {
+	if err := p.place(p.path, t.replace); err != nil {
 		return err
 	}
 	if err := p.Close(); err != nil {
@@ -74,11 +90,11 @@ func (p *pendingFile) commit() error {
 }
 
 // linkIntoPlace gives an anonymous file its final name. link(2) never
-// replaces an existing file, so when dst exists the file is linked under
-// a random name next to it and renamed over it.
-func linkIntoPlace(link func(string) error, dst string) error {
+// replaces an existing file; if dst exists and replace is set, the file is
+// linked under a random name next to it and renamed over it.
+func linkIntoPlace(link func(string) error, dst string, replace bool) error {
 	err := link(dst)
-	if !errors.Is(err, fs.ErrExist) {
+	if !errors.Is(err, fs.ErrExist) || !replace {
 		return err // nil: dst did not exist and now does
 	}
 	for range 100 {
@@ -105,16 +121,25 @@ func linkIntoPlace(link func(string) error, dst string) error {
 	return errors.New("could not find a free temporary file name")
 }
 
+// linkRename moves oldpath to newpath without replacing an existing
+// newpath: link(2) fails if newpath exists.
+func linkRename(oldpath, newpath string) error {
+	if err := os.Link(oldpath, newpath); err != nil {
+		return err
+	}
+	return os.Remove(oldpath)
+}
+
 // writeAtomic writes pkg to path such that path either keeps its old
 // contents or holds the complete new package, never a partial one.
-func writeAtomic(ctx context.Context, path string, pkg *remeta.Package, opts remeta.WriteOptions) (*remeta.WriteResult, error) {
-	p, err := createPending(path)
+func writeAtomic(ctx context.Context, t target, pkg *remeta.Package, opts remeta.WriteOptions) (*remeta.WriteResult, error) {
+	p, err := createPending(t.path)
 	if err != nil {
 		return nil, err
 	}
 	res, err := pkg.Write(ctx, p, opts)
 	if err == nil {
-		err = p.commit()
+		err = p.commit(t)
 	}
 	if err != nil {
 		p.discard()
