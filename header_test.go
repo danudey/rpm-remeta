@@ -191,11 +191,12 @@ func TestReadHeaderRejectsMalformed(t *testing.T) {
 		{"string count 2", put(good(), 16+16+12, 2), "count != 1"},
 		{"unknown type", put(good(), 16+32+4, 42), "unsupported"},
 		{"bad region type", put(good(), 16+4, uint32(TypeInt32)), "region"},
-		// Point the STRING at the last data byte: the region trailer's
-		// count (0x10), which no NUL follows.
+		// Point the STRING at the INT32, made NUL-free: no NUL follows
+		// before the region trailer, which entry data may not run into.
 		{"unterminated string", func() []byte {
 			b := good()
-			return put(b, 16+16+8, uint32(len(b)-16-3*16-1))
+			put(b, 16+3*16+8, 0x01010101)
+			return put(b, 16+16+8, 8)
 		}(), "unterminated"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -218,8 +219,13 @@ func FuzzReadHeader(f *testing.F) {
 	f.Add(h.Bytes())
 	for _, fx := range []string{"v4", "v6-rsa"} {
 		if b, err := os.ReadFile(rpmtest.Testdata() + "/remeta-fixture-1.4.2-3.fx.x86_64." + fx + ".rpm"); err == nil {
-			f.Add(b[leadSize:])
+			if p, err := Read(bytes.NewReader(b)); err == nil {
+				f.Add(p.origHeaderRaw)
+			}
 		}
+	}
+	for _, tc := range malformedHeaders() {
+		f.Add(tc.b)
 	}
 	f.Fuzz(func(t *testing.T, b []byte) {
 		h, _, err := readHeader(bytes.NewReader(b), tagHeaderImmutable)

@@ -2,12 +2,14 @@ package remeta
 
 import (
 	"bytes"
+	"crypto/md5"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/ProtonMail/go-crypto/openpgp"
@@ -56,7 +58,8 @@ func buildRPM(t *testing.T, v6 bool, sign func(hdr []byte) map[Tag][]byte) []byt
 	if !v6 {
 		sig.SetInt32s(SigTagSize, uint32(len(hdr)+len(testPayload)))
 		sig.SetInt32s(SigTagPayloadSize, uint32(len(testPayload)))
-		sig.SetBin(SigTagMD5, make([]byte, 16)) // recomputed on write
+		m := md5.Sum(append(slices.Clone(hdr), testPayload...))
+		sig.SetBin(SigTagMD5, m[:])
 	}
 	if sign != nil {
 		for tag, v := range sign(hdr) {
