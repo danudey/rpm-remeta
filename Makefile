@@ -3,7 +3,7 @@
 COVERDIR := $(CURDIR)/.cover
 FUZZTIME ?= 60s
 
-.PHONY: test test-short race fuzz cover fixtures
+.PHONY: test test-short race fuzz cover fixtures compat
 
 build:
 	go build ./cmd/rpm-remeta/
@@ -33,3 +33,15 @@ cover:
 
 fixtures: # needs rpmbuild, rpmsign, gpg (rpm >= 6)
 	testdata/generate.sh
+
+# Check edited packages with rpm 4.x (EL8/9/10), as CI's rpm-compat job does.
+# Needs docker (or set DOCKER=podman).
+DOCKER ?= docker
+COMPAT_IMAGES ?= almalinux:8 almalinux:9 almalinux:10
+compat:
+	rm -rf $(COVERDIR)/compat && mkdir -p $(COVERDIR)/compat
+	go build -o $(COVERDIR)/compat-bin ./cmd/rpm-remeta
+	scripts/rpm-compat/generate.sh $(COVERDIR)/compat-bin $(COVERDIR)/compat
+	for img in $(COMPAT_IMAGES); do \
+		$(DOCKER) run --rm --network none -v $(COVERDIR)/compat:/c:ro,Z -v $(CURDIR)/scripts/rpm-compat:/s:ro,Z $$img sh /s/verify.sh /c || exit 1; \
+	done
